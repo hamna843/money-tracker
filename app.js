@@ -223,7 +223,7 @@ function checklist() {
   }
   if (p.spend && p.spend !== p.from) {
     h += moved(p.spend).map(t => tick(true, `Moved ${money(t.amount)} to ${name(p.spend)}`, dayName(t.date), 'untick', untick(t), editBtn(t))).join('');
-    if (p.topUp) h += tick(false, `Move ${money(p.topUp)} to ${name(p.spend)}`, 'For groceries and daily spending', 'tick-move', `data-to="${esc(p.spend.id)}" data-n="${p.topUp}"`);
+    if (p.topUp && p.pay) h += tick(false, `Move ${money(p.topUp)} to ${name(p.spend)}`, 'For groceries and daily spending', 'tick-move', `data-to="${esc(p.spend.id)}" data-n="${p.topUp}"`);
   }
   h += C.billStatus(state, m).map(({ bill: b, paid }) => paid ? tick(true, `${esc(b.name)} paid: ${money(paid.amount)}`, dayName(paid.date), 'untick', untick(paid), editBtn(paid)) : tick(false, `Pay ${esc(b.name)}${b.amount ? `: ${money(b.amount)}` : ''}`, `Due day ${b.day}, from ${name(acc(b.account))}${b.amount ? '' : '. You will be asked for the amount'}`, 'tick-bill', `data-id="${esc(b.id)}"`)).join('');
   const t = p.goals[0], none = state.bills.filter(b => !b.amount && !C.billStatus(state, m).find(x => x.bill === b).paid);
@@ -270,10 +270,10 @@ function setup() {
   <p class="small mute">Everything stays in this browser. Nothing you type is sent anywhere.</p>
   <div class="btns" style="margin-bottom:28px"><button data-act="demo">Look around with sample data</button><button data-act="import">Import a backup</button></div>
   <form id="setup">
-  <fieldset><legend>Money in each account now, in forint</legend>${s.accounts.map(x => `<div class="fields">${field(`${esc(x.name)} balance`, `<input id="f-${x.id}" name="bal-${x.id}" type="number" step="any" inputmode="decimal" placeholder="0">`, ROLE[x.role])}${field('Of that, saved for tuition', numIn('kept-' + x.id, 0), 'Leave empty if none')}</div>`).join('')}</fieldset>
+  <fieldset><legend>Money in each account now, in forint</legend>${s.accounts.map(x => `<div class="fields">${field(`${esc(x.name)} balance`, `<input id="f-${x.id}" name="bal-${x.id}" type="number" step="any" inputmode="decimal" placeholder="0">`, ROLE[x.role])}${field('Count it as tuition savings?', `<select id="f-kept-${x.id}" name="kept-${x.id}">${opts([['all', 'Yes, all of it'], ['', 'No']], x.role === 'savings' ? 'all' : '')}</select>`)}</div>`).join('')}</fieldset>
   <fieldset><legend>Goals</legend><div class="fields">${field('Tuition, total to save', numIn('tuition', s.goals[0]?.target))}${field('Tuition due date', '<input id="f-due" name="due" type="date" value="' + (s.goals[0]?.due || '') + '">')}${field('Travel, total to save', numIn('travel', 0), 'Leave empty if unsure')}</div></fieldset>
   <fieldset><legend>A normal month, in forint</legend><div class="fields">${field('Typical pay', numIn('income', 0), 'Leave empty if it varies a lot')}${field('Rent', numIn('rent', 65000))}${field('Utilities', numIn('utilities', 0), 'A rough average is fine')}${s.budgets.map(b => field(esc(b.category), numIn('bud-' + b.id, b.amount))).join('')}</div></fieldset>
-  <fieldset><legend>When to start</legend><div class="fields">${field('Start saving and budgeting', `<select id="f-start" name="start">${opts([['', 'This month'], [C.addMonths(thisMonth(), 1), 'Next month, this one is already covered']], '')}</select>`)}</div></fieldset>
+  <fieldset><legend>When to start</legend><div class="fields">${field('Start saving and budgeting', `<select id="f-start" name="start">${opts([['', 'This month'], [C.addMonths(thisMonth(), 1), 'Next month, this one is already covered']], +today().slice(8) > 20 ? C.addMonths(thisMonth(), 1) : '')}</select>`)}</div></fieldset>
   <button class="primary">Start tracking</button></form></div>`;
 }
 
@@ -324,6 +324,7 @@ function settings() {
   <section><h2>Backup</h2><p>Your data is saved only in this browser on this device. Clearing browser data deletes it, and your phone and laptop do not share it. Export a backup often, and import it to move to another device.</p><p class="small mute">${state.lastBackup ? `Last backup: ${dayName(state.lastBackup)}.` : 'No backup yet.'} The backup is locked with your current password. The CSV file is not locked, so keep it private.</p><div class="btns"><button class="primary" data-act="export">Export backup</button><button data-act="import">Import backup</button><button data-act="csv">Export entries as CSV</button></div></section>
   <section><h2>Password</h2><p>Your data is locked with your password. You are signed out when you close or reload the page, and after 10 minutes without activity.</p><div class="btns"><button data-act="sign-out">Sign out</button><button data-act="password">Change password</button></div></section>
   <section><div class="head" style="margin-bottom:10px"><h2 style="margin:0">Accounts</h2><button data-act="edit-acc">Add account</button></div><ul class="rows">${state.accounts.map(a => `<li><span class="grow"><b>${esc(a.name)}</b><br><span class="small mute">${ROLE[a.role]}</span></span><button class="plain" data-act="edit-acc" data-id="${esc(a.id)}">Edit</button></li>`).join('')}</ul></section>
+  <section><h2>Start over</h2><p>Clear all entries and enter your balances again. Your password stays the same.</p><button data-act="restart">Start over with new balances</button></section>
   <section><h2>Delete everything</h2><p>This removes all entries, goals and settings from this browser.</p><button class="danger" data-act="wipe">Delete all data</button></section></div>`;
 }
 
@@ -506,6 +507,7 @@ const ACT = {
   'add-pay': () => { entryForm({ type: 'income', account: C.payPlan(state, today()).from.id, category: 'Salary' }); $('#dlg-title').textContent = 'Add pay'; },
   'tick-move': d => { const n = +d.n, from = C.payPlan(state, today()).from.id; change(`${money(n)} to ${acc(d.to).name} recorded.`, () => state.tx.push(entry({ type: 'transfer', account: from, to: d.to, amount: n, toAmount: n, goal: d.goal || '' }))); },
   'tick-bill': d => { const b = C.byId(state.bills, d.id); if (!b.amount) return payBill(d.id); change(`${b.name} marked as paid.`, () => state.tx.push(entry({ type: 'expense', account: b.account, category: b.category, amount: b.amount, bill: b.id }))); },
+  restart: () => { if (demo) return toast('Leave the sample first.'); if (confirm('Clear all your entries, goals and budgets, and enter your balances again?')) { location.hash = ''; change('Cleared. Enter your balances to start.', () => (state = blank())); scrollTo(0, 0); } },
   untick: d => drop('tx', d.id, 'Unticked and removed.'),
   month: d => { month = C.addMonths(month, +d.n); render(); $(`[data-act=month][data-n="${d.n}"]:not(:disabled)`)?.focus(); },
   assign: d => assignForm(d.id), unassign: d => assignForm(d.id, true),
@@ -547,14 +549,12 @@ document.addEventListener('submit', async e => {
   if (f.id === 'quick') { const s = state.accounts.find(a => a.role === 'spending') || state.accounts[0], n = +f.qamt.value, c = f.qcat.value; change(`${money(n)} for ${c} added.`, () => state.tx.push(entry({ type: 'expense', account: s.id, category: c, amount: n }))); $('#f-qcat').value = c; $('#f-qamt').focus({ preventScroll: true }); }
   if (f.id === 'setup') {
     const v = n => +f.elements[n].value || 0;
-    const bad = state.accounts.find(a => v('kept-' + a.id) > v('bal-' + a.id));
-    if (bad) { toast(`The amount saved for tuition in ${bad.name} is more than its balance.`); f.elements['kept-' + bad.id].focus(); return; }
     state.expectedIncome = v('income'); state.startMonth = f.start.value;
     state.accounts.forEach(a => { a.opening = v('bal-' + a.id); });
     Object.assign(state.goals[0], { target: v('tuition'), due: f.due.value }); state.goals[1].target = v('travel');
     state.bills[0].amount = v('rent'); state.bills[1].amount = v('utilities');
     state.budgets.forEach(b => (b.amount = v('bud-' + b.id)));
-    state.accounts.forEach(a => { if (v('kept-' + a.id)) state.tx.push({ id: uid(), type: 'assign', date: today(), account: a.id, amount: v('kept-' + a.id), rate: 1, to: '', toAmount: 0, category: '', goal: 'tuition', fromGoal: '', bill: '', note: 'Starting amount' }); });
+    state.accounts.forEach(a => { if (f.elements['kept-' + a.id].value && a.opening > 0) state.tx.push({ id: uid(), type: 'assign', date: today(), account: a.id, amount: a.opening, rate: 1, to: '', toAmount: 0, category: '', goal: 'tuition', fromGoal: '', bill: '', note: 'Starting amount' }); });
     state.ready = true; navigator.storage?.persist?.().catch(() => {}); save('You are set up.'); scrollTo(0, 0);
   }
 });
