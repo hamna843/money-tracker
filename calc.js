@@ -90,17 +90,53 @@
     const i = y * 12 + mo - 1 + n;
     return `${Math.floor(i / 12)}-${String((i % 12) + 1).padStart(2, '0')}`;
   }
-  // Monthly saving needed, counting this month, in the goal's currency.
+  // What a goal held before this month's saving. Money already there at setup is not this month's work.
+  function savedBefore(s, g, m) {
+    return goalSaved(s, g, goalPots({ ...s, tx: s.tx.filter(t => t.date.slice(0, 7) < m || (t.date.slice(0, 7) === m && t.type === 'assign' && t.note === 'Starting amount')) }));
+  }
+  // Monthly saving needed, counting this month. It stays the same while you save during the month.
   function goalPlan(s, g, today, pots) {
-    const saved = goalSaved(s, g, pots);
+    const saved = goalSaved(s, g, pots), start = savedBefore(s, g, today.slice(0, 7));
     const left = g.target ? Math.max(0, round(g.target - saved)) : null;
-    let perMonth = null, months = null;
+    let perMonth = null, months = null, monthLeft = 0;
     if (g.due && left !== null) {
       const [y, m] = g.due.split('-').map(Number), [ty, tm] = today.split('-').map(Number);
       months = Math.max(1, (y - ty) * 12 + (m - tm));
-      perMonth = left / months;
+      perMonth = Math.ceil(Math.max(0, g.target - start) / months);
+      monthLeft = Math.min(left, Math.max(0, round(perMonth - (saved - start))));
     }
-    return { saved, left, months, perMonth, overdue: !!(g.due && g.due < today && left), pct: g.target ? Math.max(0, Math.min(100, (saved / g.target) * 100)) : null };
+    return { saved, start, added: round(saved - start), left, months, perMonth, monthLeft, overdue: !!(g.due && g.due < today && left), pct: g.target ? Math.max(0, Math.min(100, (saved / g.target) * 100)) : null };
+  }
+  // Month by month: what was really added, then what is still planned.
+  function schedule(s, g, today) {
+    const m0 = today.slice(0, 7), p = goalPlan(s, g, today), rows = [];
+    const first = s.tx.filter(t => t.goal === g.id || t.fromGoal === g.id).reduce((m, t) => (t.date.slice(0, 7) < m ? t.date.slice(0, 7) : m), m0);
+    for (let m = first; m < m0; m = addMonths(m, 1)) {
+      const from = savedBefore(s, g, m), to = savedBefore({ ...s, tx: s.tx.filter(t => t.date.slice(0, 7) <= m) }, g, addMonths(m, 1));
+      rows.push({ m, kind: 'past', add: round(to - from), total: to });
+    }
+    let total = p.start;
+    for (let i = 0; i < (p.months || 0) && total < g.target; i++) {
+      const add = Math.min(p.perMonth, round(g.target - total)); total = round(total + add);
+      rows.push({ m: addMonths(m0, i), kind: i ? 'next' : 'now', add, total, added: i ? 0 : p.added });
+    }
+    return rows;
+  }
+  // How much each account needs this month, what for, and how much of that is covered.
+  function accountPlan(s, today) {
+    const m = today.slice(0, 7), b = balances(s), pots = goalPots(s), bills = billStatus(s, m), budgets = budgetStatus(s, m);
+    const spend = s.accounts.find(a => a.role === 'spending'), saver = s.accounts.find(a => a.role === 'savings');
+    return s.accounts.map(a => {
+      const parts = bills.filter(x => x.bill.account === a.id && x.bill.amount).map(x => ({ name: x.bill.name, amount: x.bill.amount, left: x.paid ? 0 : x.bill.amount }));
+      if (a === spend) budgets.filter(x => x.amount).forEach(x => parts.push({ name: x.category, amount: x.amount, left: x.left }));
+      const open = Math.max(0, sum(parts, x => x.left) - Math.max(0, freeIn(s, a.id, b, pots)));
+      let total = sum(parts, x => x.amount), left = open;
+      if (a === saver) s.goals.forEach(g => {
+        const p = goalPlan(s, g, today, pots);
+        if (p.perMonth) { parts.push({ name: g.name, amount: p.perMonth, left: p.monthLeft }); total += p.perMonth; left += p.monthLeft; }
+      });
+      return { account: a, parts, total: round(total), left: round(left), covered: round(total - left) };
+    });
   }
 
   function monthlyPlan(s, today) {
@@ -112,8 +148,8 @@
   }
 
   // What each everyday account still needs this month, and the moves that cover it. All in HUF.
-  function moves(s, m) {
-    const b = balances(s), pots = goalPots(s);
+  function moves(s, today) {
+    const m = today.slice(0, 7), b = balances(s), pots = goalPots(s);
     const spend = s.accounts.find(a => a.role === 'spending');
     const budgetLeft = sum(budgetStatus(s, m), x => x.left);
     const unpaid = billStatus(s, m).filter(x => !x.paid);
@@ -135,11 +171,18 @@
       short += want > 0.5 ? want : 0;
     });
     // Only call money spare once there is a budget to compare it with.
-    if (saver[0] && s.budgets.some(x => x.amount) && !short)
-      free.filter(f => !f.savings && f.n >= 1000).forEach(f => list.push({ from: f.id, to: saver[0].id, huf: Math.floor(f.n / 1000) * 1000, why: 'save' }));
+    if (saver[0] && s.budgets.some(x => x.amount) && !short) {
+      const spare = free.filter(f => !f.savings);
+      // This month's goal amounts first, soonest due date first, then anything left.
+      s.goals.map(g => ({ g, n: goalPlan(s, g, today, pots).monthLeft })).sort((x, y) => (x.g.due < y.g.due ? -1 : 1)).forEach(({ g, n }) => spare.forEach(f => {
+        const x = Math.floor(Math.min(n, f.n));
+        if (x >= 1) { list.push({ from: f.id, to: saver[0].id, huf: x, why: 'save', goal: g.id }); f.n -= x; n -= x; }
+      }));
+      spare.filter(f => f.n >= 1000).forEach(f => list.push({ from: f.id, to: saver[0].id, huf: Math.floor(f.n / 1000) * 1000, why: 'save' }));
+    }
     return { rows, list, short };
   }
 
-  const api = { CURRENCIES, round, byId, sum, convert, balances, goalPots, goalSaved, setAside, freeIn, unassigned, inMonth, huf, fee, monthTotals, billStatus, budgetStatus, addMonths, goalPlan, monthlyPlan, moves, rate };
+  const api = { CURRENCIES, round, byId, sum, convert, balances, goalPots, goalSaved, setAside, freeIn, unassigned, inMonth, huf, fee, monthTotals, billStatus, budgetStatus, addMonths, goalPlan, schedule, accountPlan, monthlyPlan, moves, rate };
   if (typeof module !== 'undefined') module.exports = api; else root.Calc = api;
 })(this);
