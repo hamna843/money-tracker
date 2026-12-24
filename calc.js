@@ -25,34 +25,35 @@
     return b;
   }
 
-  // What each goal holds, kept in the currency the money is really in.
+  // What each goal holds in each account: pots[goal][account].
   function goalPots(s) {
     const pots = {};
     s.goals.forEach(g => (pots[g.id] = {}));
-    const add = (goal, cur, n) => { if (pots[goal]) pots[goal][cur] = (pots[goal][cur] || 0) + n; };
+    const add = (goal, account, n) => { if (pots[goal]) pots[goal][account] = round((pots[goal][account] || 0) + n); };
     s.tx.forEach(t => {
-      const a = byId(s.accounts, t.account);
-      const to = t.to && byId(s.accounts, t.to);
-      if (t.type === 'assign') { add(t.goal, a.currency, t.amount); add(t.fromGoal, a.currency, -t.amount); return; }
+      const savings = byId(s.accounts, t.account).role === 'savings';
+      if (t.type === 'assign') { add(t.goal, t.account, t.amount); add(t.fromGoal, t.account, -t.amount); return; }
       if (!t.goal) return;
-      if (t.type === 'income' && a.role === 'savings') add(t.goal, a.currency, t.amount);
-      if (t.type === 'expense' && a.role === 'savings') add(t.goal, a.currency, -t.amount);
+      if (t.type === 'income' && savings) add(t.goal, t.account, t.amount);
+      if (t.type === 'expense') add(t.goal, t.account, -t.amount);
       if (t.type === 'transfer') {
-        if (a.role === 'savings') add(t.goal, a.currency, -t.amount);
-        if (to.role === 'savings') add(t.goal, to.currency, t.toAmount);
+        // fromGoal marks money that was already counted for the goal before it moved.
+        if (savings || t.fromGoal === t.goal) add(t.goal, t.account, -t.amount);
+        if (byId(s.accounts, t.to).role === 'savings') add(t.goal, t.to, t.toAmount);
       }
     });
     return pots;
   }
   function goalSaved(s, goal, pots = goalPots(s)) {
-    return round(sum(Object.entries(pots[goal.id] || {}), ([c, n]) => convert(s, n, c, goal.currency)));
+    return round(sum(Object.entries(pots[goal.id] || {}), ([a, n]) => convert(s, n, byId(s.accounts, a).currency, goal.currency)));
   }
+  const setAside = (pots, account) => sum(Object.values(pots), p => p[account] || 0);
+  // Money in one account that no goal has claimed.
+  const freeIn = (s, account, b = balances(s), pots = goalPots(s)) => round(b[account] - setAside(pots, account));
   // Savings not yet given to a goal, in HUF.
   function unassigned(s) {
     const b = balances(s), pots = goalPots(s);
-    const total = sum(s.accounts.filter(a => a.role === 'savings'), a => convert(s, b[a.id], a.currency, 'HUF'));
-    const given = sum(Object.values(pots), p => sum(Object.entries(p), ([c, n]) => convert(s, n, c, 'HUF')));
-    return round(total - given);
+    return round(sum(s.accounts.filter(a => a.role === 'savings'), a => convert(s, freeIn(s, a.id, b, pots), a.currency, 'HUF')));
   }
 
   const inMonth = (t, m) => t.date.slice(0, 7) === m;
@@ -112,19 +113,18 @@
 
   // What each everyday account still needs this month, and the moves that cover it. All in HUF.
   function moves(s, m) {
-    const b = balances(s);
+    const b = balances(s), pots = goalPots(s);
     const spend = s.accounts.find(a => a.role === 'spending');
     const budgetLeft = sum(budgetStatus(s, m), x => x.left);
     const unpaid = billStatus(s, m).filter(x => !x.paid);
     const rows = s.accounts.filter(a => a.role !== 'savings').map(a => {
       const need = sum(unpaid.filter(x => x.bill.account === a.id), x => x.bill.amount || 0) + (spend && a.id === spend.id ? budgetLeft : 0);
-      const has = convert(s, b[a.id], a.currency, 'HUF');
+      const has = convert(s, freeIn(s, a.id, b, pots), a.currency, 'HUF');
       return { account: a, need, has, diff: has - need };
     });
     const list = [], free = rows.map(r => ({ id: r.account.id, n: Math.max(0, r.diff) }));
     const saver = s.accounts.filter(a => a.role === 'savings');
-    let spare = Math.max(0, unassigned(s));
-    saver.forEach(a => { const n = Math.min(spare, Math.max(0, convert(s, b[a.id], a.currency, 'HUF'))); free.push({ id: a.id, n, savings: true }); spare -= n; });
+    saver.forEach(a => free.push({ id: a.id, n: Math.max(0, convert(s, freeIn(s, a.id, b, pots), a.currency, 'HUF')), savings: true }));
     let short = 0;
     rows.filter(r => r.diff < -0.5).forEach(r => {
       let want = -r.diff;
@@ -140,6 +140,6 @@
     return { rows, list, short };
   }
 
-  const api = { CURRENCIES, round, byId, sum, convert, balances, goalPots, goalSaved, unassigned, inMonth, huf, fee, monthTotals, billStatus, budgetStatus, addMonths, goalPlan, monthlyPlan, moves, rate };
+  const api = { CURRENCIES, round, byId, sum, convert, balances, goalPots, goalSaved, setAside, freeIn, unassigned, inMonth, huf, fee, monthTotals, billStatus, budgetStatus, addMonths, goalPlan, monthlyPlan, moves, rate };
   if (typeof module !== 'undefined') module.exports = api; else root.Calc = api;
 })(this);

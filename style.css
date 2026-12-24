@@ -99,3 +99,7 @@ dialog::backdrop{background:rgb(0 0 0/.5)}
 #toast.on{opacity:1;pointer-events:auto}
 #toast button{min-height:0;padding:2px 8px;margin-left:10px;background:none;color:inherit;border-color:currentColor}
 @media(max-width:720px){.hero>div{grid-template-columns:minmax(0,1fr)}nav{order:3;flex-basis:100%}nav a{padding:10px 9px}.top{justify-content:space-between}.chart{padding-left:44px}}
+.gate{max-width:480px;padding-top:8vh}.gate h1{margin-bottom:10px}.gate label{margin:18px 0}.gate details{margin-top:28px}
+.check{display:flex;gap:10px;align-items:center;font-weight:400;font-size:15px}.check input{width:22px;min-height:22px;margin:0;flex:none}
+nav a{flex:none}
+@media(max-width:480px){.top{gap:8px}.brand{font-size:16px;flex:1}.top button{padding-inline:9px;font-size:15px;white-space:nowrap}nav a{padding-inline:6px;font-size:15px}nav{scrollbar-width:none}}

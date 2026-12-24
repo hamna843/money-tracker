@@ -3,11 +3,11 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src https://api.frankfurter.dev; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <meta name="robots" content="noindex">
 <title>Money tracker</title>
-<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="style.css?v=2">
 </head>
 <body>
 <header class="top">
@@ -15,6 +15,7 @@
   <nav aria-label="Pages">
     <a href="#overview">Overview</a><a href="#activity">Activity</a><a href="#goals">Goals</a><a href="#plan">Plan</a><a href="#settings">Settings</a>
   </nav>
+  <button class="plain" id="out" data-act="sign-out" hidden>Sign out</button>
   <button class="primary" id="add" data-act="add">Add entry</button>
 </header>
 <div id="banner"></div>
@@ -22,7 +23,7 @@
 <dialog id="dlg" aria-labelledby="dlg-title"></dialog>
 <div id="toast" role="status"></div>
 <noscript>This page needs JavaScript to run.</noscript>
-<script src="calc.js"></script>
-<script src="app.js"></script>
+<script src="calc.js?v=2"></script>
+<script src="app.js?v=2"></script>
 </body>
 </html>

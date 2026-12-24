@@ -12,14 +12,16 @@ A small website for tracking income, spending, three bank accounts and savings g
 ## Your data
 
 - The website is public, but your numbers are not in it. They are saved only in the browser you use.
-- Anyone who can use your browser profile can open the page and see them. There is no password.
+- They are encrypted with your password (AES-256, key made with PBKDF2). There is no reset: a forgotten password means the data is lost.
+- The sign-in protects your data, not the page itself. Anyone with the link sees a sign-in or setup page with none of your data.
 - Devices do not share data. Use **Settings → Export backup** and **Import backup** to move it.
 - Clearing browser data deletes everything, so export a backup regularly.
 - Never upload a `money-backup-*.json` or `money-entries-*.csv` file to this repository.
-- "Get today's rates" asks frankfurter.dev for USD and EUR rates. It sends none of your figures.
+- The page makes no connections to other services.
+- Backups are locked with the password in use when they were made. CSV files are not locked.
 
 ## How it counts
 
 - Transfers between your own accounts are not income or spending. If less arrives than was sent in the same currency, the difference is counted as a fee.
-- Money in a savings account can be set aside for a goal. The goal shows its value at your saved exchange rate.
+- All amounts are in forint. Money in any account can be set aside for a goal.
 - "What to move" compares each everyday account with its unpaid bills and remaining budgets this month. It never suggests using money set aside for a goal.

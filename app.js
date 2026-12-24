@@ -1,14 +1,11 @@
 'use strict';
-const C = Calc, KEY = 'money-tracker-v1';
+const C = Calc, OLD_KEY = 'money-tracker-v1', KEY = 'money-tracker-locked', ITER = 600000, IDLE = 10 * 60 * 1000;
 const $ = (q, el = document) => el.querySelector(q);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 const thisMonth = () => today().slice(0, 7);
-const money = (n, cur = 'HUF') => {
-  const v = Math.abs(n) < 0.005 ? 0 : n;
-  return new Intl.NumberFormat('en-US', { style: 'currency', currency: cur, currencyDisplay: cur === 'HUF' ? 'code' : 'symbol', maximumFractionDigits: cur === 'HUF' ? 0 : 2, minimumFractionDigits: cur === 'HUF' || Number.isInteger(v) ? 0 : 2 }).format(v);
-};
+const money = n => `${new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 }).format(Math.abs(n) < 0.5 ? 0 : n)} Ft`;
 const monthName = (m, o = { month: 'long', year: 'numeric' }) => new Date(+m.slice(0, 4), +m.slice(5) - 1, 1).toLocaleDateString('en-GB', o);
 const dayName = d => new Date(+d.slice(0, 4), +d.slice(5, 7) - 1, +d.slice(8)).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
 const INCOME = ['Salary', 'Scholarship', 'Family', 'Freelance', 'Refund', 'Other income'];
@@ -16,12 +13,12 @@ const INCOME = ['Salary', 'Scholarship', 'Family', 'Freelance', 'Refund', 'Other
 const blank = () => ({
   version: 1, ready: false, rates: { USD: 0, EUR: 0 }, ratesDate: '', expectedIncome: 0, lastBackup: '',
   accounts: [
-    { id: 'wise', name: 'Wise', role: 'savings', currency: 'USD', opening: 0 },
+    { id: 'wise', name: 'Wise', role: 'savings', currency: 'HUF', opening: 0 },
     { id: 'erste', name: 'Erste Bank', role: 'bills', currency: 'HUF', opening: 0 },
     { id: 'revolut', name: 'Revolut', role: 'spending', currency: 'HUF', opening: 0 }],
   goals: [
-    { id: 'tuition', name: 'Tuition fee', target: 12000, currency: 'USD', due: '' },
-    { id: 'travel', name: 'Travel', target: 0, currency: 'USD', due: '' }],
+    { id: 'tuition', name: 'Tuition fee', target: 1400000, currency: 'HUF', due: '' },
+    { id: 'travel', name: 'Travel', target: 0, currency: 'HUF', due: '' }],
   bills: [
     { id: 'rent', name: 'Rent', account: 'erste', category: 'Rent', amount: 65000, day: 1 },
     { id: 'utilities', name: 'Utilities', account: 'erste', category: 'Utilities', amount: 0, day: 10 }],
@@ -29,7 +26,7 @@ const blank = () => ({
   tx: []
 });
 
-let demo = false, state = load(), month = thisMonth(), undo = null;
+let demo = false, state = null, key = null, salt = null, converted = false, month = thisMonth(), undo = null;
 const filter = { q: '', type: '', account: '', all: false };
 
 // Checks a saved or imported file and rebuilds it field by field.
@@ -49,24 +46,96 @@ function clean(d) {
     return { id: str(t.id), type: t.type, date: t.date, account: str(t.account), amount: num(t.amount), rate: num(t.rate), to: str(t.to), toAmount: num(t.toAmount), category: str(t.category), goal: str(t.goal), fromGoal: str(t.fromGoal), bill: str(t.bill), note: str(t.note) };
   });
   if (!o.accounts.length || o.bills.some(b => !has(b.account))) throw new Error('The backup is missing an account.');
+  toForint(o);
   return o;
 }
-function load() {
-  let raw = null;
-  try { raw = localStorage.getItem(KEY); if (raw) return clean(JSON.parse(raw)); }
-  catch (e) {
-    // Never overwrite data we could not read: keep a copy first.
-    try { if (raw) localStorage.setItem(KEY + '-unreadable-' + Date.now(), raw); } catch {}
-    setTimeout(() => toast('Your saved data could not be read. A copy was kept. Import your last backup in Settings.'), 0);
-  }
-  return blank();
+// Earlier versions could hold dollars and euros. Everything is in forint now.
+function toForint(o) {
+  if ([...o.accounts, ...o.goals].every(x => x.currency === 'HUF')) return;
+  const f = c => (c === 'HUF' ? 1 : o.rates[c] || 1), cur = id => C.byId(o.accounts, id).currency;
+  o.tx.forEach(t => {
+    const from = cur(t.account), to = t.to && cur(t.to);
+    if (t.type === 'transfer' && from !== to) {
+      // One side is the real forint amount; use it for both so no false fee appears.
+      const n = from === 'HUF' ? t.amount : to === 'HUF' ? t.toAmount : C.round(t.amount * f(from));
+      t.amount = t.toAmount = n;
+    } else { t.amount = C.round(t.amount * f(from)); t.toAmount = C.round(t.toAmount * f(from)); }
+    t.rate = 1;
+  });
+  o.accounts.forEach(a => { a.opening = C.round(a.opening * f(a.currency)); a.currency = 'HUF'; });
+  o.goals.forEach(g => { g.target = g.id === 'tuition' && g.currency === 'USD' && g.target === 12000 ? 1400000 : C.round(g.target * f(g.currency)); g.currency = 'HUF'; });
+  converted = o.ready;
+}
+
+/* ---------- Password and encrypted storage ---------- */
+const b64 = u => { let s = ''; new Uint8Array(u).forEach(x => (s += String.fromCharCode(x))); return btoa(s); };
+const unb64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+async function makeKey(password, saltBytes) {
+  const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(password.normalize('NFKC')), 'PBKDF2', false, ['deriveKey']);
+  return crypto.subtle.deriveKey({ name: 'PBKDF2', hash: 'SHA-256', salt: saltBytes, iterations: ITER }, base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+}
+async function lockText(text, k = key, s = salt) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  return JSON.stringify({ app: 'money-tracker', locked: 1, salt: b64(s), iv: b64(iv), data: b64(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, k, new TextEncoder().encode(text))) });
+}
+const unlockText = async (box, k) => new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(box.iv) }, k, unb64(box.data)));
+const stored = k => { try { return localStorage.getItem(k); } catch { return null; } };
+
+let writing = Promise.resolve();
+// Writes happen one after another, so an older save can never land on a newer one.
+function persist() {
+  const text = JSON.stringify(state), k = key, s = salt;
+  const job = writing.then(async () => { const box = await lockText(text, k, s); if (key === k || !key) localStorage.setItem(KEY, box); });
+  writing = job.catch(() => {});
+  return job;
 }
 function save(msg, undoTo) {
-  if (!demo) try { localStorage.setItem(KEY, JSON.stringify(state)); }
-  catch { msg = 'Could not save. Your browser is blocking storage, so export a backup now.'; undoTo = null; }
   render();
   if (msg) toast(msg, undoTo);
+  if (!demo) persist().catch(() => toast('Could not save. Your browser is blocking storage, so export a backup now.'));
 }
+function signOut(msg) {
+  if ($('#dlg').open) closeDlg();
+  $('#dlg').innerHTML = ''; onSave = null; toastOff(); $('#toast').textContent = '';
+  key = salt = state = null; demo = false; filter.q = ''; month = thisMonth();
+  render();
+  if (msg) $('#gate-msg').textContent = msg;
+}
+function gate() {
+  const old = !!stored(KEY), user = '<input type="text" name="username" autocomplete="username" value="money-tracker" hidden>';
+  if (old) return `<div class="page gate"><h1>Sign in</h1><p id="gate-msg" class="mute">Enter your password to open your tracker.</p><form id="signin">${user}${field('Password', '<input id="f-pw" name="pw" type="password" autocomplete="current-password" required autofocus>')}<p id="gate-err" class="bad" role="alert"></p><button class="primary">Sign in</button></form><details><summary>Forgot your password?</summary><p>It cannot be reset, because nobody else has it. You can delete the data in this browser and start again. A backup only opens with the password it was made with.</p><button class="danger" data-act="wipe">Delete data and start again</button></details></div>`;
+  return `<div class="page gate"><h1>Create your password</h1><p>Your password locks your figures in this browser, so only you can open them.</p><form id="create">${user}${field('Password', '<input id="f-pw" name="pw" type="password" autocomplete="new-password" minlength="10" required autofocus>', 'At least 10 characters. A few random words work well.')}${field('Repeat password', '<input id="f-pw2" name="pw2" type="password" autocomplete="new-password" required>')}<p class="small"><b>Save it somewhere safe.</b> If you forget it, your data cannot be recovered.</p><p id="gate-err" class="bad" role="alert"></p><button class="primary">Create password</button></form></div>`;
+}
+async function createPassword(f) {
+  if (f.pw.value !== f.pw2.value) return gateErr('The two passwords do not match.');
+  const old = stored(OLD_KEY);
+  let first = blank();
+  if (old) try { first = clean(JSON.parse(old)); } catch { return gateErr('Data saved here earlier could not be read, so nothing was changed.'); }
+  const s = crypto.getRandomValues(new Uint8Array(16)), k = await makeKey(f.pw.value, s);
+  if (stored(KEY)) return render();
+  salt = s; key = k; state = first;
+  try { await persist(); } catch { key = salt = state = null; return gateErr('Your browser is blocking storage, so nothing can be saved.'); }
+  // Only drop the old unlocked copy once the locked one is proven to open.
+  if (old) { await unlockText(JSON.parse(stored(KEY)), k); localStorage.removeItem(OLD_KEY); }
+  opened();
+}
+async function signIn(f) {
+  let text, box, s, k;
+  try { box = JSON.parse(stored(KEY)); s = unb64(box.salt); k = await makeKey(f.pw.value, s); text = await unlockText(box, k); }
+  catch { f.pw.select(); return gateErr('That password is not right. Try again.'); }
+  try { state = clean(JSON.parse(text)); } catch { return gateErr('Your data opened but could not be read. Nothing was changed.'); }
+  salt = s; key = k; opened();
+}
+const gateErr = m => { const e = $('#gate-err'); if (e) e.textContent = m; };
+function opened() {
+  lastUse = Date.now(); render(); scrollTo(0, 0);
+  if (converted) { converted = false; save('Your amounts were changed to forint. Please check your Wise balance and goals.'); }
+}
+let lastUse = Date.now();
+['pointerdown', 'keydown', 'input'].forEach(n => addEventListener(n, () => { if (idle()) return; lastUse = Date.now(); }, true));
+function idle() { if (!key || Date.now() - lastUse < IDLE) return false; signOut('You were signed out after 10 minutes without activity.'); return true; }
+setInterval(idle, 15000); addEventListener('visibilitychange', idle); addEventListener('pageshow', idle);
+
 // Runs a change, saves it, and offers undo.
 function change(msg, fn) { const before = JSON.stringify(state); fn(); save(msg, before); }
 let toastTimer;
@@ -77,13 +146,19 @@ function toast(msg, undoTo) {
   $('#toast').classList.add('on');
   clearTimeout(toastTimer); toastTimer = setTimeout(() => $('#toast').classList.remove('on'), 7000);
 }
-addEventListener('storage', e => { if (e.key === KEY && !demo) { toastOff(); state = load(); render(); } });
+addEventListener('storage', async e => {
+  if (e.key !== KEY && e.key !== null) return;
+  if (!key) return render();
+  if (demo) return;
+  const k = key;
+  try { const d = clean(JSON.parse(await unlockText(JSON.parse(stored(KEY)), k))); if (key === k) { toastOff(); state = d; render(); } }
+  catch { if (key === k) signOut('Your data or password changed in another tab. Sign in again.'); }
+});
 
 const acc = id => C.byId(state.accounts, id), goalName = id => C.byId(state.goals, id)?.name || '';
 const opts = (list, sel) => list.map(o => { const [v, l] = Array.isArray(o) ? o : [o, o]; return `<option value="${esc(v)}" ${v === sel ? 'selected' : ''}>${esc(l)}</option>`; }).join('');
-const accOpts = (sel, list = state.accounts) => opts(list.map(a => [a.id, `${a.name} (${a.currency})`]), sel);
+const accOpts = (sel, list = state.accounts) => opts(list.map(a => [a.id, a.name]), sel);
 const goalOpts = (sel, none = 'No goal') => opts([['', none], ...state.goals.map(g => [g.id, g.name])], sel);
-const curOpts = sel => opts(C.CURRENCIES, sel);
 const bar = (pct, label, over) => `<span class="bar ${over ? 'over' : ''}" role="img" aria-label="${esc(label)}"><i style="width:${Math.max(0, Math.min(100, pct)).toFixed(1)}%"></i></span>`;
 const field = (label, html, hint = '', cls = '') => `<label class="${cls}">${label}${hint ? `<small>${hint}</small>` : ''}${html}</label>`;
 const numIn = (name, v, extra = '') => `<input id="f-${name}" name="${name}" type="number" inputmode="decimal" step="any" ${extra} min="0" value="${v || ''}">`;
@@ -101,7 +176,7 @@ function goalLine(g, p) {
 function overview() {
   if (!state.ready) return setup();
   const b = C.balances(state), pots = C.goalPots(state), tot = C.monthTotals(state, month), g = state.goals[0];
-  const total = C.sum(state.accounts, a => C.convert(state, b[a.id], a.currency, 'HUF'));
+  const aside = id => C.setAside(pots, id), total = C.sum(state.accounts, a => C.convert(state, b[a.id], a.currency, 'HUF'));
   let hero = '';
   if (g) {
     const p = C.goalPlan(state, g, today(), pots);
@@ -112,7 +187,7 @@ function overview() {
       <div><dt>Total in all accounts</dt><dd>${money(total)}</dd></div><div><dt>Savings not given to a goal</dt><dd>${money(C.unassigned(state))}</dd></div></dl></div></div>`;
   }
   const saved = tot.income - tot.expense, cats = Object.entries(tot.cats).sort((x, y) => y[1] - x[1]), max = cats[0]?.[1] || 1;
-  return `${hero}<div class="page"><section><h2>Accounts</h2><div class="accounts">${state.accounts.map(a => `<div><h3>${esc(a.name)}</h3><div class="n ${b[a.id] < 0 ? 'bad' : ''}">${money(b[a.id], a.currency)}</div><div class="small mute">${ROLE[a.role]}${a.currency !== 'HUF' ? `, about ${money(C.convert(state, b[a.id], a.currency, 'HUF'))}` : ''}</div></div>`).join('')}</div></section>
+  return `${hero}<div class="page"><section><h2>Accounts</h2><div class="accounts">${state.accounts.map(a => `<div><h3>${esc(a.name)}</h3><div class="n ${b[a.id] < 0 ? 'bad' : ''}">${money(b[a.id], a.currency)}</div><div class="small mute">${ROLE[a.role]}${aside(a.id) > 0 ? `<br>${money(aside(a.id))} set aside for goals` : ''}</div></div>`).join('')}</div></section>
   <div class="cols"><section><h2>What to move between accounts</h2>${movesHtml()}</section><section><h2>Bills for ${monthName(thisMonth(), { month: 'long' })}</h2>${billsHtml(thisMonth())}</section></div>
   <div class="head"><h2 style="margin:0">Income and spending</h2>${monthNav()}</div>
   <div class="stats"><div>Income<b>${money(tot.income)}</b></div><div>Spent<b>${money(tot.expense)}</b></div><div>${saved < 0 ? 'Spent more than earned' : 'Left over'}<b class="${saved < 0 ? 'bad' : ''}">${money(Math.abs(saved))}</b></div></div>
@@ -140,20 +215,20 @@ function chart() {
   const short = n => new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 }).format(n);
   let lines = ''; for (let v = 0; v <= max + 1; v += step) lines += `<div class="grid" style="bottom:${v / max * 100}%"><span>${short(v)}</span></div>`;
   const s = o => monthName(o, { month: 'short' });
-  return `<p class="small mute">HUF. Moves between your accounts are not counted.</p><div class="chart"><div>${lines}</div>${d.map(x => `<div class="mon" tabindex="0" role="img" aria-label="${monthName(x.m)}: income ${money(x.income)}, spent ${money(x.expense)}"><i class="c-in" style="height:${x.income / max * 100}%"></i><i class="c-out" style="height:${x.expense / max * 100}%"></i><span class="x">${s(x.m)}</span><span class="tip">${monthName(x.m)}<br>Income ${money(x.income)}<br>Spent ${money(x.expense)}</span></div>`).join('')}</div>
+  return `<p class="small mute">In forint. Moves between your accounts are not counted.</p><div class="chart"><div>${lines}</div>${d.map(x => `<div class="mon" tabindex="0" role="img" aria-label="${monthName(x.m)}: income ${money(x.income)}, spent ${money(x.expense)}"><i class="c-in" style="height:${x.income / max * 100}%"></i><i class="c-out" style="height:${x.expense / max * 100}%"></i><span class="x">${s(x.m)}</span><span class="tip">${monthName(x.m)}<br>Income ${money(x.income)}<br>Spent ${money(x.expense)}</span></div>`).join('')}</div>
   <div class="key"><span><i class="c-in"></i>Income</span><span><i class="c-out"></i>Spent</span></div>
   <details><summary>Show as a table</summary><table><tr><th>Month</th><th>Income</th><th>Spent</th></tr>${d.map(x => `<tr><td>${s(x.m)}</td><td>${money(x.income)}</td><td>${money(x.expense)}</td></tr>`).join('')}</table></details>`;
 }
 
 function setup() {
-  const s = state, a = id => acc(id);
+  const s = state;
   return `<div class="page"><h1 style="margin-bottom:10px">Set up your tracker</h1><p>Enter what you have today. You can change all of this later.</p>
-  <p class="small mute">Everything stays in this browser. Nothing you type is sent to GitHub.</p>
+  <p class="small mute">Everything stays in this browser. Nothing you type is sent anywhere.</p>
   <div class="btns" style="margin-bottom:28px"><button data-act="demo">Look around with sample data</button><button data-act="import">Import a backup</button></div>
-  <form id="setup"><fieldset><legend>Exchange rates</legend><div class="fields">${field('1 USD in HUF', numIn('usd', s.rates.USD, 'required min="0.01"'))}${field('1 EUR in HUF', numIn('eur', s.rates.EUR, 'required min="0.01"'))}<button type="button" data-act="rates">Get today’s rates</button></div></fieldset>
-  <fieldset><legend>Money in each account now</legend><div class="fields">${s.accounts.map(x => field(esc(x.name), `<input id="f-${x.id}" name="bal-${x.id}" type="number" step="any" inputmode="decimal" placeholder="0">`, ROLE[x.role]) + field(`${esc(x.name)} currency`, `<select id="f-cur-${x.id}" name="cur-${x.id}">${curOpts(x.currency)}</select>`)).join('')}</div></fieldset>
-  <fieldset><legend>Goals</legend><div class="fields">${field('Tuition target (USD)', numIn('tuition', 12000))}${field('Tuition due date', '<input id="f-due" name="due" type="date">', 'Leave empty if unsure')}${field('Already saved for tuition', numIn('already', 0), 'Part of Wise, in its currency')}${field('Travel target (USD)', numIn('travel', 0), 'Leave empty if unsure')}</div></fieldset>
-  <fieldset><legend>A normal month, in HUF</legend><div class="fields">${field('Income', numIn('income', 0))}${field('Rent', numIn('rent', 65000))}${field('Utilities', numIn('utilities', 0), 'A rough average is fine')}${s.budgets.map(b => field(esc(b.category), numIn('bud-' + b.id, 0))).join('')}</div></fieldset>
+  <form id="setup">
+  <fieldset><legend>Money in each account now, in forint</legend>${s.accounts.map(x => `<div class="fields">${field(`${esc(x.name)} balance`, `<input id="f-${x.id}" name="bal-${x.id}" type="number" step="any" inputmode="decimal" placeholder="0">`, ROLE[x.role])}${field('Of that, saved for tuition', numIn('kept-' + x.id, 0), 'Leave empty if none')}</div>`).join('')}</fieldset>
+  <fieldset><legend>Goals</legend><div class="fields">${field('Tuition, total to save', numIn('tuition', s.goals[0]?.target))}${field('Tuition due date', '<input id="f-due" name="due" type="date">', 'Leave empty if unsure')}${field('Travel, total to save', numIn('travel', 0), 'Leave empty if unsure')}</div></fieldset>
+  <fieldset><legend>A normal month, in forint</legend><div class="fields">${field('Income', numIn('income', 0))}${field('Rent', numIn('rent', 65000))}${field('Utilities', numIn('utilities', 0), 'A rough average is fine')}${s.budgets.map(b => field(esc(b.category), numIn('bud-' + b.id, 0))).join('')}</div></fieldset>
   <button class="primary">Start tracking</button></form></div>`;
 }
 
@@ -179,10 +254,10 @@ function txList() {
 }
 
 function goals() {
-  const pots = C.goalPots(state), un = C.unassigned(state);
+  const pots = C.goalPots(state), un = C.unassigned(state), over = state.accounts.filter(a => C.freeIn(state, a.id) < -1);
   return `<div class="page"><div class="head"><h1>Goals</h1><button data-act="edit-goal">Add goal</button></div>
-  <p>${un >= -1 ? `<b>${money(un)}</b> of your savings has no goal yet.` : `<b class="bad">Your goals hold ${money(-un)} more than your savings accounts do.</b> Take some money out of a goal, or check your balances.`}</p>
-  ${state.goals.map(g => { const p = C.goalPlan(state, g, today(), pots); return `<div class="goal"><h2 style="margin:0">${esc(g.name)}</h2><div class="n">${money(p.saved, g.currency)}${g.target ? ` <span class="mute" style="font-size:18px;font-weight:400">of ${money(g.target, g.currency)}</span>` : ''}</div>${g.target ? bar(p.pct, Math.floor(p.pct) + '% saved') : ''}<p style="margin-top:10px" class="${p.overdue ? 'bad' : ''}">${goalLine(g, p)}</p><div class="btns"><button data-act="assign" data-id="${esc(g.id)}">Set aside money</button><button class="plain" data-act="unassign" data-id="${esc(g.id)}">Take money out</button><button class="plain" data-act="edit-goal" data-id="${esc(g.id)}">Edit goal</button></div></div>`; }).join('')}</div>`;
+  <p>${un >= 0 ? `<b>${money(un)}</b> in savings has no goal yet.` : ''}</p>${over.map(a => `<p class="bad"><b>${esc(a.name)} holds ${money(-C.freeIn(state, a.id))} less than you set aside there.</b> Take money out of a goal, or check the balance.</p>`).join('')}
+  ${state.goals.map(g => { const p = C.goalPlan(state, g, today(), pots); return `<div class="goal"><h2 style="margin:0">${esc(g.name)}</h2><div class="n">${money(p.saved, g.currency)}${g.target ? ` <span class="mute" style="font-size:18px;font-weight:400">of ${money(g.target, g.currency)}</span>` : ''}</div>${g.target ? bar(p.pct, Math.floor(p.pct) + '% saved') : ''}<p style="margin-top:10px" class="${p.overdue ? 'bad' : ''}">${goalLine(g, p)}</p><p class="small mute">${state.accounts.filter(a => pots[g.id][a.id] > 0).map(a => `${esc(a.name)} ${money(pots[g.id][a.id])}`).join(', ')}</p><div class="btns"><button data-act="assign" data-id="${esc(g.id)}">Set aside money</button><button class="plain" data-act="unassign" data-id="${esc(g.id)}">Take money out</button><button class="plain" data-act="edit-goal" data-id="${esc(g.id)}">Edit goal</button></div></div>`; }).join('')}</div>`;
 }
 
 function plan() {
@@ -196,14 +271,16 @@ function plan() {
 
 function settings() {
   return `<div class="page"><h1 style="margin-bottom:24px">Settings</h1>
-  <section><h2>Backup</h2><p>Your data is saved only in this browser on this device. Clearing browser data deletes it, and your phone and laptop do not share it. Export a backup often, and import it to move to another device.</p><p class="small mute">${state.lastBackup ? `Last backup: ${dayName(state.lastBackup)}.` : 'No backup yet.'} Keep the file private and out of your GitHub repository.</p><div class="btns"><button class="primary" data-act="export">Export backup</button><button data-act="import">Import backup</button><button data-act="csv">Export entries as CSV</button></div></section>
-  <section><h2>Exchange rates</h2><p class="small mute">Used to show totals in one currency. ${state.ratesDate ? `Last changed ${dayName(state.ratesDate)}.` : ''}</p><form id="rates"><div class="fields">${field('1 USD in HUF', numIn('usd', state.rates.USD, 'required min="0.01"'))}${field('1 EUR in HUF', numIn('eur', state.rates.EUR, 'required min="0.01"'))}<button type="button" data-act="rates">Get today’s rates</button><button class="primary">Save rates</button></div></form></section>
-  <section><div class="head" style="margin-bottom:10px"><h2 style="margin:0">Accounts</h2><button data-act="edit-acc">Add account</button></div><p class="small mute">If you keep two currencies in one bank, add an account for each, such as “Wise EUR”.</p><ul class="rows">${state.accounts.map(a => `<li><span class="grow"><b>${esc(a.name)}</b><br><span class="small mute">${ROLE[a.role]}, ${a.currency}</span></span><button class="plain" data-act="edit-acc" data-id="${esc(a.id)}">Edit</button></li>`).join('')}</ul></section>
+  <section><h2>Backup</h2><p>Your data is saved only in this browser on this device. Clearing browser data deletes it, and your phone and laptop do not share it. Export a backup often, and import it to move to another device.</p><p class="small mute">${state.lastBackup ? `Last backup: ${dayName(state.lastBackup)}.` : 'No backup yet.'} The backup is locked with your current password. The CSV file is not locked, so keep it private.</p><div class="btns"><button class="primary" data-act="export">Export backup</button><button data-act="import">Import backup</button><button data-act="csv">Export entries as CSV</button></div></section>
+  <section><h2>Password</h2><p>Your data is locked with your password. You are signed out when you close or reload the page, and after 10 minutes without activity.</p><div class="btns"><button data-act="sign-out">Sign out</button><button data-act="password">Change password</button></div></section>
+  <section><div class="head" style="margin-bottom:10px"><h2 style="margin:0">Accounts</h2><button data-act="edit-acc">Add account</button></div><ul class="rows">${state.accounts.map(a => `<li><span class="grow"><b>${esc(a.name)}</b><br><span class="small mute">${ROLE[a.role]}</span></span><button class="plain" data-act="edit-acc" data-id="${esc(a.id)}">Edit</button></li>`).join('')}</ul></section>
   <section><h2>Delete everything</h2><p>This removes all entries, goals and settings from this browser.</p><button class="danger" data-act="wipe">Delete all data</button></section></div>`;
 }
 
 const PAGES = { overview, activity, goals, plan, settings };
 function render() {
+  if (!key) { $('nav').hidden = $('#add').hidden = $('#out').hidden = true; $('#banner').innerHTML = ''; $('#view').innerHTML = gate(); $('#f-pw').focus(); return; }
+  $('#out').hidden = false;
   const page = state.ready && PAGES[location.hash.slice(1)] ? location.hash.slice(1) : 'overview';
   $('nav').hidden = $('#add').hidden = !state.ready;
   document.querySelectorAll('nav a').forEach(a => a.hash === '#' + page ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'));
@@ -212,7 +289,7 @@ function render() {
   $('#banner').innerHTML = demo ? '<div><b>This is sample data.</b> Nothing here is saved. <button data-act="demo-end">Leave sample</button></div>' : state.ready && old ? '<div>It has been over two weeks since your last backup. <button data-act="export">Export backup</button></div>' : '';
   $('#view').innerHTML = PAGES[page]();
 }
-addEventListener('hashchange', () => { render(); scrollTo(0, 0); $('#view').focus({ preventScroll: true }); });
+addEventListener('hashchange', () => { render(); if (!key) return; scrollTo(0, 0); $('#view').focus({ preventScroll: true }); });
 
 /* ---------- Dialogs ---------- */
 let onSave = null;
@@ -232,17 +309,18 @@ function entryForm(t = {}, isEdit = false) {
   <div class="fields">${field('<span id="l-acc"></span>', `<select id="f-account" name="account">${accOpts(t.account || spend.id)}</select>`)}
   <div data-for="transfer">${field('To', `<select id="f-to" name="to">${accOpts(t.to || state.accounts.find(a => a.role === 'savings')?.id)}</select>`)}</div>
   ${field('<span id="l-amt"></span>', numIn('amount', t.amount, 'required min="0.01"'))}
-  <div data-for="transfer">${field('<span id="l-got"></span>', numIn('toAmount', t.toAmount, 'required min="0.01"'))}</div>
+  <div data-for="transfer">${field('<span id="l-got"></span>', numIn('toAmount', t.toAmount, 'required min="0.01"'), 'Change this if there was a fee')}</div>
   <div data-for="expense">${field('Category', `<input id="f-cat" name="cat" list="cats" required maxlength="60" value="${esc(t.type === 'income' ? '' : t.category || '')}"><datalist id="cats">${opts(cats)}</datalist>`)}</div>
   <div data-for="income">${field('Source', `<input id="f-src" name="src" list="srcs" required maxlength="60" value="${esc(t.type === 'income' ? t.category : '')}"><datalist id="srcs">${opts(INCOME)}</datalist>`)}</div>
   ${field('Date', `<input id="f-date" name="date" type="date" required max="${today()}" value="${t.date || today()}">`)}
   <div data-for="goal">${field('Goal', `<select id="f-goal" name="goal">${goalOpts(t.goal)}</select>`)}</div>
+  <div data-for="carry" class="wide"><label class="check"><input type="checkbox" id="f-carry" name="carry" ${!isEdit || t.fromGoal ? 'checked' : ''}><span>This money was already set aside for that goal</span></label></div>
   ${field('Note', `<input id="f-note" name="note" maxlength="200" value="${esc(t.note)}">`, '', 'wide')}</div>`, f => {
     const kind = f.type.value, a = acc(f.account.value), to = acc(f.to.value), amount = +f.amount.value;
     if (f.date.value > today()) return fail('Choose today or an earlier date.');
     if (kind === 'transfer' && a === to) return fail('Choose two different accounts.');
     if (kind === 'transfer' && a.currency === to.currency && +f.toAmount.value > amount) return fail('The amount received cannot be more than the amount sent.');
-    const n = { id: t.id || uid(), type: kind, date: f.date.value, account: a.id, amount, rate: isEdit && t.rate && acc(t.account).currency === a.currency ? t.rate : C.rate(state, a.currency), to: '', toAmount: 0, category: '', goal: f.goal.closest('[data-for]').hidden ? '' : f.goal.value, fromGoal: '', bill: kind === 'expense' ? t.bill || '' : '', note: f.note.value.trim() };
+    const n = { id: t.id || uid(), type: kind, date: f.date.value, account: a.id, amount, rate: isEdit && t.rate && acc(t.account).currency === a.currency ? t.rate : C.rate(state, a.currency), to: '', toAmount: 0, category: '', goal: f.goal.disabled ? '' : f.goal.value, fromGoal: !f.carry.disabled && f.carry.checked ? f.goal.value : '', bill: kind === 'expense' ? t.bill || '' : '', note: f.note.value.trim() };
     if (kind === 'transfer') { n.to = to.id; n.toAmount = +f.toAmount.value; } else n.category = (kind === 'income' ? f.src : f.cat).value.trim();
     if (kind !== 'transfer' && !n.category) return fail('Fill in the ' + (kind === 'income' ? 'source.' : 'category.'));
     change(isEdit ? 'Entry updated.' : 'Entry added.', () => { if (isEdit) state.tx = state.tx.map(x => (x.id === t.id ? n : x)); else state.tx.push(n); });
@@ -250,11 +328,12 @@ function entryForm(t = {}, isEdit = false) {
   const f = $('#form');
   const sync = e => {
     const kind = f.type.value, a = acc(f.account.value), to = acc(f.to.value);
-    const showGoal = a.role === 'savings' || (kind === 'transfer' && to.role === 'savings');
-    f.querySelectorAll('[data-for]').forEach(d => { d.hidden = d.dataset.for === 'goal' ? !showGoal : d.dataset.for !== kind; d.querySelectorAll('input,select').forEach(i => (i.disabled = d.hidden)); });
+    const pots = C.goalPots(state), showGoal = a.role === 'savings' || (kind === 'expense' && (C.setAside(pots, a.id) > 0 || !!t.goal)) || (kind === 'transfer' && to.role === 'savings');
+    const carry = showGoal && kind === 'transfer' && a.role !== 'savings' && f.goal.value && (pots[f.goal.value][a.id] > 0 || !!t.fromGoal);
+    f.querySelectorAll('[data-for]').forEach(d => { d.hidden = d.dataset.for === 'goal' ? !showGoal : d.dataset.for === 'carry' ? !carry : d.dataset.for !== kind; d.querySelectorAll('input,select').forEach(i => (i.disabled = d.hidden)); });
     $('#l-acc').textContent = kind === 'transfer' ? 'From' : kind === 'income' ? 'Paid into' : 'Paid from';
-    $('#l-amt').textContent = `${kind === 'transfer' ? 'Amount sent' : 'Amount'} (${a.currency})`;
-    $('#l-got').textContent = `Amount received (${to.currency})`;
+    $('#l-amt').textContent = `${kind === 'transfer' ? 'Amount sent' : 'Amount'}`;
+    $('#l-got').textContent = 'Amount received';
     if (e?.target === f.toAmount) own = f.toAmount.value !== '';
     else if (e && ['account', 'to'].includes(e.target.name)) own = false;
     if (!own) f.toAmount.value = f.amount.value ? C.round(C.convert(state, +f.amount.value, a.currency, to.currency)) : '';
@@ -268,25 +347,24 @@ function payBill(id) {
   $('#dlg-title').textContent = `Pay ${b.name}`;
 }
 function assignForm(id, out) {
-  const g = C.byId(state.goals, id), sav = state.accounts.filter(a => a.role === 'savings');
-  if (!sav.length) return toast('Add a savings account in Settings first.');
-  openForm(`${out ? 'Take money out of' : 'Set aside money for'} ${esc(g.name)}`, `<p class="small mute">The money stays in your savings account. This only changes which goal it belongs to.</p><div class="fields">${field('Savings account', `<select id="f-account" name="account">${accOpts(sav[0].id, sav)}</select>`)}${field('Amount, in that account’s currency', numIn('amount', '', 'required min="0.01"'))}${field(out ? 'Give it to' : 'Take it from', `<select id="f-other" name="other">${opts([['', 'Savings with no goal'], ...state.goals.filter(x => x.id !== id).map(x => [x.id, x.name])], '')}</select>`)}</div>`, f => {
+  const g = C.byId(state.goals, id), pots = C.goalPots(state), first = out ? state.accounts.find(a => pots[id][a.id] > 0) : state.accounts.find(a => a.role === 'savings');
+  openForm(`${out ? 'Take money out of' : 'Set aside money for'} ${esc(g.name)}`, `<p class="small mute">The money stays in the same account. This only changes which goal it belongs to.</p><div class="fields">${field('Account', `<select id="f-account" name="account">${accOpts(first?.id)}</select>`)}${field('Amount', numIn('amount', '', 'required min="0.01"'))}${field(out ? 'Give it to' : 'Take it from', `<select id="f-other" name="other">${opts([['', 'Money with no goal'], ...state.goals.filter(x => x.id !== id).map(x => [x.id, x.name])], '')}</select>`)}</div>`, f => {
     const a = acc(f.account.value), n = +f.amount.value, other = f.other.value, from = out ? id : other;
-    const free = from ? C.goalPots(state)[from][a.currency] || 0 : C.convert(state, C.unassigned(state), 'HUF', a.currency);
+    const free = from ? pots[from][a.id] || 0 : C.freeIn(state, a.id);
     if (n > free + 0.01) return fail(`Only ${money(Math.max(0, free), a.currency)} is available there.`);
     change('Goal updated.', () => state.tx.push({ id: uid(), type: 'assign', date: today(), account: a.id, amount: n, rate: C.rate(state, a.currency), to: '', toAmount: 0, category: '', goal: out ? other : id, fromGoal: from, bill: '', note: '' }));
   });
 }
 const delBtn = (kind, id) => `<button type="button" class="plain danger" data-act="del-${kind}" data-id="${esc(id)}">Delete</button>`;
-const upsert = (key, old, vals) => { if (old) Object.assign(old, vals); else state[key].push({ id: uid(), ...vals }); };
+const upsert = (list, old, vals) => { if (old) Object.assign(old, vals); else state[list].push({ id: uid(), ...vals }); };
 const EDIT = {
   goal(id) {
-    const g = C.byId(state.goals, id), v = g || { currency: 'USD' };
-    openForm(g ? 'Edit goal' : 'Add goal', `<div class="fields">${field('Name', `<input id="f-name" name="nm" required maxlength="60" value="${esc(v.name)}">`)}${field('Target', numIn('target', v.target))}${field('Currency', `<select id="f-cur" name="cur">${curOpts(v.currency)}</select>`)}${field('Due date', `<input id="f-due" name="due" type="date" value="${v.due || ''}">`)}</div>`, f => change('Goal saved.', () => upsert('goals', g, { name: f.nm.value.trim(), target: +f.target.value, currency: f.cur.value, due: f.due.value })), 'Save', g ? delBtn('goal', id) : '');
+    const g = C.byId(state.goals, id), v = g || {};
+    openForm(g ? 'Edit goal' : 'Add goal', `<div class="fields">${field('Name', `<input id="f-name" name="nm" required maxlength="60" value="${esc(v.name)}">`)}${field('Target', numIn('target', v.target))}${field('Due date', `<input id="f-due" name="due" type="date" value="${v.due || ''}">`)}</div>`, f => change('Goal saved.', () => upsert('goals', g, { name: f.nm.value.trim(), target: +f.target.value, currency: 'HUF', due: f.due.value })), 'Save', g ? delBtn('goal', id) : '');
   },
   budget(id) {
     const b = C.byId(state.budgets, id), v = b || {};
-    openForm(b ? 'Edit budget' : 'Add budget', `<div class="fields">${field('Category', `<input id="f-name" name="nm" required maxlength="60" value="${esc(v.category)}">`)}${field('Budget a month (HUF)', numIn('amount', v.amount))}</div>`, f => {
+    openForm(b ? 'Edit budget' : 'Add budget', `<div class="fields">${field('Category', `<input id="f-name" name="nm" required maxlength="60" value="${esc(v.category)}">`)}${field('Budget a month', numIn('amount', v.amount))}</div>`, f => {
       const c = f.nm.value.trim();
       if (state.budgets.some(x => x !== b && x.category.toLowerCase() === c.toLowerCase())) return fail('You already have a budget with that name.');
       change('Budget saved.', () => { if (b && b.category !== c) state.tx.forEach(t => { if (t.type === 'expense' && t.category === b.category) t.category = c; }); upsert('budgets', b, { category: c, amount: +f.amount.value }); });
@@ -294,58 +372,74 @@ const EDIT = {
   },
   bill(id) {
     const b = C.byId(state.bills, id), v = b || { day: 1, account: state.accounts.find(a => a.role === 'bills')?.id };
-    openForm(b ? 'Edit bill' : 'Add bill', `<div class="fields">${field('Name', `<input id="f-name" name="nm" required maxlength="60" value="${esc(v.name)}">`)}${field('Amount a month (HUF)', numIn('amount', v.amount), 'Use an average if it changes')}${field('Due day', `<input id="f-day" name="day" type="number" min="1" max="31" required value="${v.day}">`)}${field('Paid from', `<select id="f-account" name="account">${accOpts(v.account)}</select>`)}</div>`, f => change('Bill saved.', () => upsert('bills', b, { name: f.nm.value.trim(), category: b ? b.category : f.nm.value.trim(), amount: +f.amount.value, day: +f.day.value, account: f.account.value })), 'Save', b ? delBtn('bill', id) : '');
+    openForm(b ? 'Edit bill' : 'Add bill', `<div class="fields">${field('Name', `<input id="f-name" name="nm" required maxlength="60" value="${esc(v.name)}">`)}${field('Amount a month', numIn('amount', v.amount), 'Use an average if it changes')}${field('Due day', `<input id="f-day" name="day" type="number" min="1" max="31" required value="${v.day}">`)}${field('Paid from', `<select id="f-account" name="account">${accOpts(v.account)}</select>`)}</div>`, f => change('Bill saved.', () => upsert('bills', b, { name: f.nm.value.trim(), category: b ? b.category : f.nm.value.trim(), amount: +f.amount.value, day: +f.day.value, account: f.account.value })), 'Save', b ? delBtn('bill', id) : '');
   },
   acc(id) {
-    const a = acc(id), v = a || { currency: 'HUF', role: 'spending' }, used = a && state.tx.some(t => t.account === id || t.to === id), bal = a ? C.balances(state)[id] : 0;
-    openForm(a ? 'Edit account' : 'Add account', `<div class="fields">${field('Name', `<input id="f-name" name="nm" required maxlength="60" value="${esc(v.name)}">`)}${field('Used for', `<select id="f-role" name="role" ${used ? 'disabled' : ''}>${opts(Object.entries(ROLE), v.role)}</select>`)}${field('Currency', `<select id="f-cur" name="cur" ${used ? 'disabled' : ''}>${curOpts(v.currency)}</select>`)}${field('Balance now', `<input id="f-bal" name="bal" type="number" step="any" value="${bal}">`, a ? 'Change this to match your bank app' : '')}</div>${used ? '<p class="small mute">Use and currency are locked because this account has entries.</p>' : ''}`, f => change('Account saved.', () => upsert('accounts', a, { name: f.nm.value.trim(), role: f.role.value, currency: f.cur.value, opening: C.round((a ? a.opening : 0) + (+f.bal.value - bal)) })), 'Save', a ? delBtn('acc', id) : '');
+    const a = acc(id), v = a || { role: 'spending' }, used = a && state.tx.some(t => t.account === id || t.to === id), bal = a ? C.balances(state)[id] : 0;
+    openForm(a ? 'Edit account' : 'Add account', `<div class="fields">${field('Name', `<input id="f-name" name="nm" required maxlength="60" value="${esc(v.name)}">`)}${field('Used for', `<select id="f-role" name="role" ${used ? 'disabled' : ''}>${opts(Object.entries(ROLE), v.role)}</select>`)}${field('Balance now', `<input id="f-bal" name="bal" type="number" step="any" value="${bal}">`, a ? 'Change this to match your bank app' : '')}</div>${used ? '<p class="small mute">“Used for” is locked because this account has entries.</p>' : ''}`, f => change('Account saved.', () => upsert('accounts', a, { name: f.nm.value.trim(), role: f.role.value, currency: 'HUF', opening: C.round((a ? a.opening : 0) + (+f.bal.value - bal)) })), 'Save', a ? delBtn('acc', id) : '');
   },
   income() {
-    openForm('Expected income', `<div class="fields">${field('Income in a normal month (HUF)', numIn('amount', state.expectedIncome))}</div>`, f => change('Income saved.', () => (state.expectedIncome = +f.amount.value)));
+    openForm('Expected income', `<div class="fields">${field('Income in a normal month', numIn('amount', state.expectedIncome))}</div>`, f => change('Income saved.', () => (state.expectedIncome = +f.amount.value)));
   }
 };
 
-/* ---------- Files, rates and sample ---------- */
+/* ---------- Files and sample ---------- */
 function download(name, text, type) {
   const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
 }
 function importFile() {
   const i = document.createElement('input'); i.type = 'file'; i.accept = '.json,application/json';
-  i.onchange = async () => {
-    try {
-      const d = clean(JSON.parse(await i.files[0].text()));
-      if (!demo && state.ready && !confirm(`Replace the data in this browser with this backup (${d.tx.length} entries)?`)) return;
-      if (demo) { demo = false; state = load(); }
-      change('Backup imported.', () => (state = d));
-    } catch (e) { toast(e instanceof SyntaxError ? 'That file is not a Money tracker backup.' : e.message); }
-  };
+  i.onchange = async () => readBackup(await i.files[0].text());
   i.click();
 }
-async function getRates(btn) {
-  btn.disabled = true;
+async function readBackup(text) {
   try {
-    const one = async c => { const r = await fetch(`https://api.frankfurter.dev/v1/latest?base=${c}&symbols=HUF`); if (!r.ok) throw 0; const n = (await r.json()).rates.HUF; if (!(n > 0)) throw 0; return n; };
-    const [u, e] = await Promise.all([one('USD'), one('EUR')]);
-    $('#f-usd').value = C.round(u); $('#f-eur').value = C.round(e);
-    toast(state.ready ? 'Rates filled in. Press Save rates to use them.' : 'Rates filled in.');
-  } catch { toast('Could not get the rates. Type them in instead.'); }
-  btn.disabled = false;
+    const box = JSON.parse(text);
+    if (!box.locked) return useBackup(box);
+    let open = null;
+    try { open = await unlockText(box, key); } catch {}
+    if (open !== null) return useBackup(JSON.parse(open));
+    openForm('Backup password', `<p>This backup was locked with a different password. Enter the one you used when you made it.</p>${field('Password', '<input id="f-bpw" name="bpw" type="password" autocomplete="off" required>')}`, async f => {
+      let t; try { t = await unlockText(box, await makeKey(f.bpw.value, unb64(box.salt))); } catch { return fail('That password does not open this backup.'); }
+      closeDlg(); useBackup(JSON.parse(t)); return false;
+    }, 'Open backup');
+  } catch { toast('That file is not a Money tracker backup.'); }
+}
+function useBackup(raw) {
+  let d; try { d = clean(raw); } catch (e) { return toast(e.message); }
+  if (!demo && state.ready && !confirm(`Replace the data in this browser with this backup (${d.tx.length} entries)?`)) return;
+  demo = false; converted = false; state = d; save('Backup imported.');
+}
+function passwordForm() {
+  if (demo) return toast('Leave the sample first.');
+  openForm('Change password', `<div class="fields">${field('Current password', '<input id="f-now" name="now" type="password" autocomplete="current-password" required>')}${field('New password', '<input id="f-new" name="nw" type="password" autocomplete="new-password" minlength="10" required>', 'At least 10 characters')}${field('Repeat new password', '<input id="f-new2" name="nw2" type="password" autocomplete="new-password" required>')}</div><p class="small mute">Older backups still need the old password.</p>`, async f => {
+    if (f.nw.value !== f.nw2.value) return fail('The two new passwords do not match.');
+    await writing;
+    try { await unlockText(JSON.parse(stored(KEY)), await makeKey(f.now.value, salt)); } catch { return fail('Your current password is not right.'); }
+    const s = crypto.getRandomValues(new Uint8Array(16)), k = await makeKey(f.nw.value, s);
+    if (!key) return false;
+    await writing;
+    const before = [key, salt]; key = k; salt = s;
+    try { await persist(); } catch { [key, salt] = before; return fail('Could not save the new password. The old one still works.'); }
+    toast('Password changed. Export a new backup.');
+  });
 }
 function sample() {
   const s = blank(), m0 = thisMonth(), day = +today().slice(8);
-  Object.assign(s, { ready: true, rates: { USD: 340, EUR: 390 }, expectedIncome: 420000 });
-  s.accounts[0].opening = 2100; s.accounts[1].opening = 40000; s.accounts[2].opening = 60000;
-  s.goals[0].due = C.addMonths(m0, 14) + '-01'; Object.assign(s.goals[1], { target: 1500, due: C.addMonths(m0, 8) + '-01' });
+  Object.assign(s, { ready: true, expectedIncome: 420000 });
+  s.accounts[0].opening = 250000; s.accounts[1].opening = 90000; s.accounts[2].opening = 60000;
+  s.goals[0].due = C.addMonths(m0, 8) + '-01'; Object.assign(s.goals[1], { target: 400000, due: C.addMonths(m0, 8) + '-01' });
   s.bills[1].amount = 24000; [85000, 12000, 20000, 15000].forEach((n, i) => (s.budgets[i].amount = n));
-  const add = (m, d, o) => { if (m === m0 && d > day) return; s.tx.push({ id: uid(), date: `${m}-${String(d).padStart(2, '0')}`, to: '', toAmount: 0, category: '', goal: '', fromGoal: '', bill: '', note: '', rate: o.account === 'wise' ? 340 : 1, ...o }); };
-  add(C.addMonths(m0, -5), 1, { type: 'assign', account: 'wise', amount: 1800, goal: 'tuition' });
+  const add = (m, d, o) => { if (m === m0 && d > day) return; s.tx.push({ id: uid(), date: `${m}-${String(d).padStart(2, '0')}`, to: '', toAmount: 0, category: '', goal: '', fromGoal: '', bill: '', note: '', rate: 1, ...o }); };
+  add(C.addMonths(m0, -5), 1, { type: 'assign', account: 'wise', amount: 200000, goal: 'tuition' });
+  add(C.addMonths(m0, -5), 1, { type: 'assign', account: 'erste', amount: 50000, goal: 'tuition' });
   for (let i = 5; i >= 0; i--) {
     const m = C.addMonths(m0, -i), k = [0, 9000, -6000, 14000, 4000, -3000][i];
     add(m, 1, { type: 'income', account: 'erste', amount: 420000 + k * 2, category: 'Salary' });
     add(m, 1, { type: 'expense', account: 'erste', amount: 65000, category: 'Rent', bill: 'rent' });
     add(m, 2, { type: 'transfer', account: 'erste', to: 'revolut', amount: 130000, toAmount: 130000 });
-    add(m, 3, { type: 'transfer', account: 'erste', to: 'wise', amount: 153000, toAmount: 450, goal: 'tuition' });
-    add(m, 3, { type: 'transfer', account: 'erste', to: 'wise', amount: 34000, toAmount: 100, goal: 'travel' });
+    add(m, 3, { type: 'transfer', account: 'erste', to: 'wise', amount: 120000, toAmount: 120000, goal: 'tuition' });
+    add(m, 3, { type: 'transfer', account: 'erste', to: 'wise', amount: 34000, toAmount: 34000, goal: 'travel' });
     add(m, 5, { type: 'expense', account: 'revolut', amount: 38000 + k, category: 'Groceries' });
     add(m, 8, { type: 'expense', account: 'revolut', amount: 9500, category: 'Transport' });
     if (i) add(m, 10, { type: 'expense', account: 'erste', amount: 24000 + k / 2, category: 'Utilities', bill: 'utilities' });
@@ -356,7 +450,8 @@ function sample() {
 }
 
 /* ---------- Clicks and forms ---------- */
-const drop = (key, id, msg) => change(msg, () => (state[key] = state[key].filter(x => x.id !== id)));
+let real = null;
+const drop = (list, id, msg) => change(msg, () => (state[list] = state[list].filter(x => x.id !== id)));
 const ACT = {
   add: () => entryForm(), edit: d => entryForm(C.byId(state.tx, d.id), true), close: closeDlg, pay: d => payBill(d.id),
   move: d => { const f = acc(d.from), t = acc(d.to); entryForm({ type: 'transfer', account: f.id, to: t.id, amount: C.round(C.convert(state, +d.huf, 'HUF', f.currency)) }); },
@@ -369,32 +464,44 @@ const ACT = {
   'del-bill': d => { closeDlg(); drop('bills', d.id, 'Bill deleted. Its payments are kept.'); },
   'del-acc': d => { if (state.accounts.length < 2 || state.tx.some(t => t.account === d.id || t.to === d.id) || state.bills.some(b => b.account === d.id)) return fail('This account is used by entries or bills, so it cannot be deleted.'); closeDlg(); drop('accounts', d.id, 'Account deleted.'); },
   undo: () => { if (undo) { state = JSON.parse(undo); save('Undone.'); } },
-  rates: (d, b) => getRates(b), import: importFile,
-  export: () => { if (demo) return toast('This is sample data, so there is nothing to back up.'); state.lastBackup = today(); download(`money-backup-${today()}.json`, JSON.stringify(state, null, 1), 'application/json'); save('Backup exported. Check your downloads folder.'); },
+  import: importFile, 'sign-out': () => signOut('You are signed out.'), password: passwordForm,
+  export: async () => {
+    if (demo) return toast('This is sample data, so there is nothing to back up.');
+    const before = state.lastBackup; state.lastBackup = today();
+    try { download(`money-backup-${today()}.json`, await lockText(JSON.stringify(state)), 'application/json'); }
+    catch { state.lastBackup = before; return toast('The backup could not be made.'); }
+    save('Backup exported. Check your downloads folder.');
+  },
   csv: () => {
     // A leading ' stops spreadsheets from running typed text as a formula.
     const q = v => { let x = String(v ?? ''); if (typeof v === 'string' && /^[=+\-@\t\r]/.test(x)) x = "'" + x; return `"${x.replace(/"/g, '""')}"`; };
     const rows = state.tx.map(t => [t.date, t.type, acc(t.account).name, t.amount, acc(t.account).currency, t.to ? acc(t.to).name : '', t.toAmount || '', t.to ? acc(t.to).currency : '', t.category, goalName(t.goal), t.note]);
     download(`money-entries-${today()}.csv`, '\ufeff' + [['Date', 'Type', 'Account', 'Amount', 'Currency', 'To account', 'Amount received', 'Received currency', 'Category', 'Goal', 'Note'], ...rows].map(r => r.map(q).join(',')).join('\r\n'), 'text/csv');
   },
-  wipe: () => { if (confirm('Delete all your data from this browser? Export a backup first if you may want it back.')) { toastOff(); if (!demo) localStorage.removeItem(KEY); demo = false; state = load(); location.hash = ''; render(); } },
-  demo: () => { toastOff(); demo = true; month = thisMonth(); state = sample(); render(); scrollTo(0, 0); },
-  'demo-end': () => { toastOff(); demo = false; state = load(); location.hash = ''; render(); }
+  wipe: async () => { if (confirm('Delete all your data from this browser? Export a backup first if you may want it back.')) { await writing; localStorage.removeItem(KEY); localStorage.removeItem(OLD_KEY); location.hash = ''; signOut(); } },
+  demo: () => { toastOff(); real = state; demo = true; month = thisMonth(); state = sample(); render(); scrollTo(0, 0); },
+  'demo-end': () => { toastOff(); demo = false; state = real; real = null; location.hash = ''; render(); }
 };
 document.addEventListener('click', e => { const b = e.target.closest('[data-act]'); if (b) ACT[b.dataset.act]?.(b.dataset, b); });
-document.addEventListener('submit', e => {
+document.addEventListener('submit', async e => {
   e.preventDefault(); const f = e.target;
-  if (f.id === 'form') { if (onSave(f) !== false) closeDlg(); }
-  if (f.id === 'rates') change('Rates saved.', () => { state.rates = { USD: +f.usd.value, EUR: +f.eur.value }; state.ratesDate = today(); });
+  if (['form', 'create', 'signin'].includes(f.id)) {
+    if (f.dataset.busy) return;
+    f.dataset.busy = '1';
+    try { if (f.id === 'form') { if ((await onSave(f)) !== false && f.isConnected) closeDlg(); } else await (f.id === 'create' ? createPassword : signIn)(f); }
+    finally { delete f.dataset.busy; }
+    return;
+  }
   if (f.id === 'setup') {
-    const v = n => +f.elements[n].value || 0, wise = acc('wise');
-    if (v('already') > v('bal-wise')) { toast('The amount saved for tuition is more than your Wise balance.'); f.already.focus(); return; }
-    state.rates = { USD: v('usd'), EUR: v('eur') }; state.ratesDate = today(); state.expectedIncome = v('income');
-    state.accounts.forEach(a => { a.opening = v('bal-' + a.id); a.currency = f.elements['cur-' + a.id].value; });
+    const v = n => +f.elements[n].value || 0;
+    const bad = state.accounts.find(a => v('kept-' + a.id) > v('bal-' + a.id));
+    if (bad) { toast(`The amount saved for tuition in ${bad.name} is more than its balance.`); f.elements['kept-' + bad.id].focus(); return; }
+    state.expectedIncome = v('income');
+    state.accounts.forEach(a => { a.opening = v('bal-' + a.id); });
     Object.assign(state.goals[0], { target: v('tuition'), due: f.due.value }); state.goals[1].target = v('travel');
     state.bills[0].amount = v('rent'); state.bills[1].amount = v('utilities');
     state.budgets.forEach(b => (b.amount = v('bud-' + b.id)));
-    if (v('already')) state.tx.push({ id: uid(), type: 'assign', date: today(), account: 'wise', amount: v('already'), rate: C.rate(state, wise.currency), to: '', toAmount: 0, category: '', goal: 'tuition', fromGoal: '', bill: '', note: 'Starting amount' });
+    state.accounts.forEach(a => { if (v('kept-' + a.id)) state.tx.push({ id: uid(), type: 'assign', date: today(), account: a.id, amount: v('kept-' + a.id), rate: 1, to: '', toAmount: 0, category: '', goal: 'tuition', fromGoal: '', bill: '', note: 'Starting amount' }); });
     state.ready = true; navigator.storage?.persist?.().catch(() => {}); save('You are set up.'); scrollTo(0, 0);
   }
 });
