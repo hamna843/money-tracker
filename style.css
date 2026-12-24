@@ -104,3 +104,9 @@ dialog::backdrop{background:rgb(0 0 0/.5)}
 nav a{flex:none}
 @media(max-width:480px){.top{gap:8px}.brand{font-size:16px;flex:1}.top button{padding-inline:9px;font-size:15px;white-space:nowrap}nav a{padding-inline:6px;font-size:15px}nav{scrollbar-width:none}}
 .sched{max-width:620px}.sched td{vertical-align:top}.sched .past{color:var(--mute)}.sched .now{background:var(--soft);font-weight:650}.sched .now .small{font-weight:400}
+.tick{display:flex;gap:14px;align-items:center;flex:1 1 200px;text-align:left;border-color:transparent;background:none;padding:6px 0;font-weight:400}
+.todo .small{display:block}.box{flex:none;width:28px;height:28px;border:2px solid var(--mute);border-radius:7px;display:grid;place-items:center;font-weight:700;line-height:1}
+.tick:hover .box{border-color:var(--in)}[aria-checked=true] .box,.box.on{background:var(--deep);border-color:var(--deep);color:#fff}
+.quick{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,130px),1fr));gap:12px;align-items:end;margin:18px 0}
+.months{margin-top:8px}@media(max-width:480px){.months{font-size:12.5px}.months th,.months td{padding-inline:2px}}
+.scroll{overflow-x:auto}

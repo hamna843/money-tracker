@@ -25,4 +25,5 @@ A small website for tracking income, spending, three bank accounts and savings g
 - Transfers between your own accounts are not income or spending. If less arrives than was sent in the same currency, the difference is counted as a fee.
 - All amounts are in forint. Money in any account can be set aside for a goal.
 - Each goal with a due date is split evenly over the months left, counting this one. The savings account needs that amount each month, Erste needs its bills, and Revolut needs its budgets.
-- "What to move" compares each everyday account with its unpaid bills and remaining budgets this month. It never suggests using money set aside for a goal.
+- The checklist splits each month's pay: a full month of bills and daily money is kept back, then goals are filled in order. If pay is too low for the planned amount, the rest is spread over later months.
+- The page cannot move money. Ticking a box records a transfer you made in your bank app.

@@ -8,10 +8,12 @@ const thisMonth = () => today().slice(0, 7);
 const money = n => `${new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 }).format(Math.abs(n) < 0.5 ? 0 : n)} Ft`;
 const monthName = (m, o = { month: 'long', year: 'numeric' }) => new Date(+m.slice(0, 4), +m.slice(5) - 1, 1).toLocaleDateString('en-GB', o);
 const dayName = d => new Date(+d.slice(0, 4), +d.slice(5, 7) - 1, +d.slice(8)).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+const SPEND = ['Groceries', 'Transport', 'Eating out', 'Household', 'Phone', 'Health', 'Clothes', 'Other'];
+const DAILY = () => ({ id: 'daily', category: 'Groceries and daily spending', amount: 30000 });
 const INCOME = ['Salary', 'Scholarship', 'Family', 'Freelance', 'Refund', 'Other income'];
 
 const blank = () => ({
-  version: 1, dateSet: true, ready: false, rates: { USD: 0, EUR: 0 }, ratesDate: '', expectedIncome: 0, lastBackup: '',
+  version: 1, dateSet: true, dailySet: true, ready: false, rates: { USD: 0, EUR: 0 }, ratesDate: '', expectedIncome: 0, lastBackup: '',
   accounts: [
     { id: 'wise', name: 'Wise', role: 'savings', currency: 'HUF', opening: 0 },
     { id: 'erste', name: 'Erste Bank', role: 'bills', currency: 'HUF', opening: 0 },
@@ -22,7 +24,7 @@ const blank = () => ({
   bills: [
     { id: 'rent', name: 'Rent', account: 'erste', category: 'Rent', amount: 65000, day: 1 },
     { id: 'utilities', name: 'Utilities', account: 'erste', category: 'Utilities', amount: 0, day: 10 }],
-  budgets: ['Groceries', 'Transport', 'Eating out', 'Other'].map(c => ({ id: c.toLowerCase().replace(' ', '-'), category: c, amount: 0 })),
+  budgets: [DAILY()],
   tx: []
 });
 
@@ -48,7 +50,9 @@ function clean(d) {
   if (!o.accounts.length || o.bills.some(b => !has(b.account))) throw new Error('The backup is missing an account.');
   toForint(o);
   // Fill in the tuition date once for trackers set up before it was known.
-  o.dateSet = true;
+  o.dateSet = true; o.dailySet = true;
+  // Swap the four starter budgets for one 30,000 Ft limit, once.
+  if (!d.dailySet) o.budgets = [DAILY(), ...o.budgets.filter(b => !['daily', 'groceries', 'transport', 'eating-out', 'other'].includes(b.id))];
   if (!d.dateSet) o.goals.forEach(g => { if (g.id === 'tuition' && !g.due) g.due = '2027-10-01'; });
   return o;
 }
@@ -190,27 +194,56 @@ function overview() {
       <div><dt>Total in all accounts</dt><dd>${money(total)}</dd></div><div><dt>Savings not given to a goal</dt><dd>${money(C.unassigned(state))}</dd></div></dl></div></div>`;
   }
   const saved = tot.income - tot.expense, cats = Object.entries(tot.cats).sort((x, y) => y[1] - x[1]), max = cats[0]?.[1] || 1;
-  return `${hero}<div class="page"><section><h2>Accounts</h2><div class="accounts">${state.accounts.map(a => `<div><h3>${esc(a.name)}</h3><div class="n ${b[a.id] < 0 ? 'bad' : ''}">${money(b[a.id], a.currency)}</div><div class="small mute">${ROLE[a.role]}${aside(a.id) > 0 ? `<br>${money(aside(a.id))} set aside for goals` : ''}</div></div>`).join('')}</div></section>
-  <div class="cols"><section><h2>How much goes in each account</h2>${movesHtml()}</section><section><h2>Bills for ${monthName(thisMonth(), { month: 'long' })}</h2>${billsHtml(thisMonth())}</section></div>
+  return `${hero}<div class="page"><div class="cols"><section><h2>${monthName(thisMonth(), { month: 'long' })} checklist</h2>${checklist()}</section><section><h2>Daily spending</h2>${dailyHtml()}</section></div>
+  <section><h2>Accounts</h2><div class="accounts">${state.accounts.map(a => `<div><h3>${esc(a.name)}</h3><div class="n ${b[a.id] < 0 ? 'bad' : ''}">${money(b[a.id], a.currency)}</div><div class="small mute">${ROLE[a.role]}${aside(a.id) > 0 ? `<br>${money(aside(a.id))} set aside for goals` : ''}</div></div>`).join('')}</div></section>
+  <section><h2>How much each account needs a month</h2>${accountsHtml()}</section>
   <div class="head"><h2 style="margin:0">Income and spending</h2>${monthNav()}</div>
   <div class="stats"><div>Income<b>${money(tot.income)}</b></div><div>Spent<b>${money(tot.expense)}</b></div><div>${saved < 0 ? 'Spent more than earned' : 'Left over'}<b class="${saved < 0 ? 'bad' : ''}">${money(Math.abs(saved))}</b></div></div>
   <div class="cols"><section><h3>Six months to ${monthName(month)}</h3>${chart()}</section>
   <section><h3 style="margin-bottom:10px">Where it went</h3>${cats.length ? `<ul class="rows">${cats.map(([c, n]) => `<li><span class="grow">${esc(c)}</span><span class="amt">${money(n)}</span>${bar(n / max * 100, `${c}: ${money(n)}`)}</li>`).join('')}</ul>` : '<p class="empty">No spending recorded this month.</p>'}</section></div></div>`;
 }
-function movesHtml() {
-  const m = C.moves(state, today()), ap = C.accountPlan(state, today()), noAmount = state.bills.filter(b => !b.amount), noBudget = !state.budgets.some(b => b.amount);
-  const show = (h, a) => money(C.convert(state, h, 'HUF', a.currency), a.currency);
-  return `<ul class="rows">${ap.map(r => `<li><span class="grow"><b>${esc(r.account.name)}</b><br><span class="small mute">${r.parts.map(x => `${esc(x.name)} ${money(x.amount)}`).join(', ') || 'Nothing planned yet'}</span></span><span class="amt">${money(r.total)}</span>${r.total ? bar(r.covered / r.total * 100, `${r.account.name}: ${money(r.covered)} of ${money(r.total)} covered`) + `<span class="small ${r.left ? '' : 'good'}">${r.left ? `${money(r.left)} still to go in this month` : '✓ Covered this month'}</span>` : ''}</li>`).join('')}
-  <li><b class="grow">Total for the month</b><span class="amt">${money(C.sum(ap, r => r.total))}</span></li></ul>
-  <h3 style="margin:24px 0 10px">What to move now</h3>${m.list.length ? '' : '<p class="mute">Nothing to move right now.</p>'}<ul class="rows">
-  ${m.list.map(x => { const f = acc(x.from), t = acc(x.to); return `<li><span class="grow">${x.why === 'save' ? 'You can save' : 'Move'} <b>${show(x.huf, f)}</b> from ${esc(f.name)} to ${esc(t.name)}${x.goal ? ` for ${esc(goalName(x.goal))}` : ''}</span><button data-act="move" data-goal="${esc(x.goal || '')}" data-from="${esc(x.from)}" data-to="${esc(x.to)}" data-huf="${x.huf}">Record move</button></li>`; }).join('')}</ul>
-  ${m.short ? `<p class="bad" style="margin-top:12px">You are still ${money(m.short)} short this month, even after using savings that have no goal.</p>` : ''}
-  <p class="small mute" style="margin-top:12px">${noBudget || noAmount.length ? `Not counted yet: ${[noBudget ? 'monthly budgets' : '', ...noAmount.map(b => esc(b.name))].filter(Boolean).join(', ')}. <a href="#plan">Set amounts</a>. ` : ''}Send the money in your bank app first, then record it here.</p>`;
+const tick = (done, label, sub, act, data = '', more = '') => `<li><button class="tick" role="checkbox" aria-checked="${done}" data-act="${act}" ${data}><span class="box">${done ? '✓' : ''}</span><span><b>${label}</b><span class="small mute">${sub}</span></span></button>${more}</li>`;
+const editBtn = t => `<button class="plain" data-act="edit" data-id="${esc(t.id)}">Edit</button>`;
+function checklist() {
+  const p = C.payPlan(state, today()), m = thisMonth(), now = state.tx.filter(t => C.inMonth(t, m)), untick = t => `data-id="${esc(t.id)}"`;
+  if (!p.from) return '<p class="empty">Add an account for your pay in Settings.</p>';
+  const name = a => esc(a.name), moved = to => now.filter(t => t.type === 'transfer' && t.account === p.from.id && t.to === to.id);
+  const pays = now.filter(t => t.type === 'income');
+  let h = pays.map(t => `<li><span class="box on">✓</span><span class="grow"><b>${esc(t.category)}: ${money(t.amount)}</b><span class="small mute">${dayName(t.date)}, ${name(acc(t.account))}</span></span>${editBtn(t)}</li>`).join('');
+  h += `<li><span class="box"></span><span class="grow"><b>${pays.length ? 'Paid again this month?' : 'Enter your pay'}</b><span class="small mute">${pays.length ? 'Add it and the amounts below update' : 'The amount for tuition is worked out from it'}</span></span><button class="${pays.length ? '' : 'primary'}" data-act="add-pay">Add pay</button></li>`;
+  if (p.saver) {
+    h += moved(p.saver).map(t => tick(true, `Moved ${money(t.amount)} to ${name(p.saver)}`, `${t.goal ? esc(goalName(t.goal)) + ', ' : ''}${dayName(t.date)}`, 'untick', untick(t), editBtn(t))).join('');
+    if (p.pay) h += p.goals.filter(g => g.move > 0).map(g => tick(false, `Move ${money(g.move)} to ${name(p.saver)} for ${esc(g.goal.name)}`, `Send it from ${name(p.from)} in your bank app, then tick this`, 'tick-move', `data-to="${esc(p.saver.id)}" data-goal="${esc(g.goal.id)}" data-n="${g.move}"`)).join('');
+  }
+  if (p.spend && p.spend !== p.from) {
+    h += moved(p.spend).map(t => tick(true, `Moved ${money(t.amount)} to ${name(p.spend)}`, dayName(t.date), 'untick', untick(t), editBtn(t))).join('');
+    if (p.topUp) h += tick(false, `Move ${money(p.topUp)} to ${name(p.spend)}`, 'For groceries and daily spending', 'tick-move', `data-to="${esc(p.spend.id)}" data-n="${p.topUp}"`);
+  }
+  h += C.billStatus(state, m).map(({ bill: b, paid }) => paid ? tick(true, `${esc(b.name)} paid: ${money(paid.amount)}`, dayName(paid.date), 'untick', untick(paid), editBtn(paid)) : tick(false, `Pay ${esc(b.name)}${b.amount ? `: ${money(b.amount)}` : ''}`, `Due day ${b.day}, from ${name(acc(b.account))}${b.amount ? '' : '. You will be asked for the amount'}`, 'tick-bill', `data-id="${esc(b.id)}"`)).join('');
+  const t = p.goals[0], none = state.bills.filter(b => !b.amount && !C.billStatus(state, m).find(x => x.bill === b).paid);
+  let say = '';
+  if (!p.pay) say = p.need ? `<p>To stay on track this month you need pay of about <b>${money(p.minPay)}</b>: ${money(p.costs)} for bills and daily spending, and ${money(p.need)} for your goals.</p>` : '';
+  else if (t && t.added >= t.need) say = `<p class="good"><b>✓ ${esc(t.goal.name)} is on track this month.</b></p>`;
+  else if (t && t.share < t.need) say = `<p>Your pay covers <b>${money(t.share)}</b> of the ${money(t.need)} planned for ${esc(t.goal.name)}. The rest is spread over the months after this one.</p>`;
+  const wait = C.sum(p.goals, g => g.blocked);
+  if (p.pay && wait > 0) say += `<p class="bad">${money(wait)} more was planned for your goals, but ${name(p.from)} does not have it free.</p>`;
+  if (p.pay && p.short > 0.5) say += `<p class="bad">${name(p.from)} is ${money(p.short)} short for this month’s bills and daily money.</p>`;
+  if (none.length) say += `<p class="small mute">${none.map(b => esc(b.name)).join(', ')} has no usual amount, so it is not kept back from your pay. <a href="#plan">Set one</a>.</p>`;
+  if (p.extra >= 1000 && !C.sum(p.goals, g => g.move)) say += `<p>After everything, <b>${money(p.extra)}</b> of this month’s pay is spare.</p><button data-act="tick-move" data-to="${esc(p.saver.id)}" data-goal="${esc(state.goals[0].id)}" data-n="${p.extra}">I moved it to ${name(p.saver)} for ${esc(state.goals[0].name)} too</button>`;
+  return `<ul class="rows todo">${h}</ul><div style="margin-top:14px">${say}</div>`;
 }
-function billsHtml(m) {
-  const list = C.billStatus(state, m);
-  if (!list.length) return '<p class="empty">No bills yet. Add them on the Plan page.</p>';
-  return `<ul class="rows">${list.map(({ bill: b, paid }) => `<li><span class="grow"><b>${esc(b.name)}</b><br><span class="small mute">${paid ? 'Paid ' + dayName(paid.date) : `Due day ${b.day}, from ${esc(acc(b.account).name)}`}</span></span><span class="amt">${paid ? money(paid.amount, acc(paid.account).currency) : b.amount ? money(b.amount) : 'Amount varies'}</span>${paid ? '<span class="good small"><b>✓ Paid</b></span>' : `<button data-act="pay" data-id="${esc(b.id)}">Mark paid</button>`}</li>`).join('')}</ul>`;
+function dailyHtml() {
+  const b = C.budgetStatus(state, thisMonth()).find(x => x.id === 'daily'), over = b && b.amount && b.spent > b.amount;
+  const used = [...new Set([...SPEND, ...state.budgets.filter(x => x.id !== 'daily').map(x => x.category), ...state.tx.filter(t => t.type === 'expense' && !t.bill).map(t => t.category)])];
+  const last = state.tx.filter(t => t.type === 'expense' && !t.bill && C.inMonth(t, thisMonth())).slice(-4).reverse();
+  return `${b ? `<div class="stats" style="margin-bottom:10px"><div>${over ? 'Over your limit by' : 'Left to spend this month'}<b class="${over ? 'bad' : ''}">${money(over ? b.spent - b.amount : b.left)}</b></div></div>${bar(b.amount ? b.spent / b.amount * 100 : 0, 'Daily budget used', over)}<p class="small mute" style="margin-top:8px">${money(b.spent)} spent of ${money(b.amount)}</p>` : ''}
+  <form id="quick" class="quick">${field('Amount', numIn('qamt', '', 'required min="0.01"'))}${field('What for', `<select id="f-qcat" name="qcat">${opts(used, 'Groceries')}</select>`)}<button class="primary">Add expense</button></form>
+  ${last.length ? `<ul class="rows">${last.map(t => `<li><span class="grow">${esc(t.category)}<br><span class="small mute">${dayName(t.date)}</span></span><span class="amt">${money(t.amount)}</span>${editBtn(t)}</li>`).join('')}</ul>` : ''}`;
+}
+function accountsHtml() {
+  const ap = C.accountPlan(state, today());
+  return `<ul class="rows">${ap.map(r => `<li><span class="grow"><b>${esc(r.account.name)}</b><br><span class="small mute">${r.parts.map(x => `${esc(x.name)} ${money(x.amount)}`).join(', ') || 'Nothing planned yet'}</span></span><span class="amt">${money(r.total)}</span>${r.total ? bar(r.covered / r.total * 100, `${r.account.name}: ${money(r.covered)} of ${money(r.total)} covered`) + `<span class="small ${r.left ? '' : 'good'}">${r.left ? `${money(r.left)} still to go in this month` : '✓ Covered this month'}</span>` : ''}</li>`).join('')}
+  <li><b class="grow">Total for the month</b><span class="amt">${money(C.sum(ap, r => r.total))}</span></li></ul>`;
 }
 function chart() {
   const ms = [...Array(6)].map((_, i) => C.addMonths(month, i - 5)), d = ms.map(m => ({ m, ...C.monthTotals(state, m) }));
@@ -222,7 +255,7 @@ function chart() {
   const s = o => monthName(o, { month: 'short' });
   return `<p class="small mute">In forint. Moves between your accounts are not counted.</p><div class="chart"><div>${lines}</div>${d.map(x => `<div class="mon" tabindex="0" role="img" aria-label="${monthName(x.m)}: income ${money(x.income)}, spent ${money(x.expense)}"><i class="c-in" style="height:${x.income / max * 100}%"></i><i class="c-out" style="height:${x.expense / max * 100}%"></i><span class="x">${s(x.m)}</span><span class="tip">${monthName(x.m)}<br>Income ${money(x.income)}<br>Spent ${money(x.expense)}</span></div>`).join('')}</div>
   <div class="key"><span><i class="c-in"></i>Income</span><span><i class="c-out"></i>Spent</span></div>
-  <details><summary>Show as a table</summary><table><tr><th>Month</th><th>Income</th><th>Spent</th></tr>${d.map(x => `<tr><td>${s(x.m)}</td><td>${money(x.income)}</td><td>${money(x.expense)}</td></tr>`).join('')}</table></details>`;
+  <h3>Each month in forint</h3><div class="scroll"><table class="months"><thead><tr><th>Month</th><th>Pay</th><th>Bills</th><th>Daily</th><th>Saved</th><th>Left</th></tr></thead><tbody>${ms.map(x => C.monthRow(state, x)).filter(x => x.income || x.bills || x.other || x.saved).reverse().map(x => `<tr><td>${s(x.m)}</td>${[x.income, x.bills, x.other, x.saved, x.left].map(n => `<td>${money(n).slice(0, -3)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
 }
 
 function setup() {
@@ -233,7 +266,7 @@ function setup() {
   <form id="setup">
   <fieldset><legend>Money in each account now, in forint</legend>${s.accounts.map(x => `<div class="fields">${field(`${esc(x.name)} balance`, `<input id="f-${x.id}" name="bal-${x.id}" type="number" step="any" inputmode="decimal" placeholder="0">`, ROLE[x.role])}${field('Of that, saved for tuition', numIn('kept-' + x.id, 0), 'Leave empty if none')}</div>`).join('')}</fieldset>
   <fieldset><legend>Goals</legend><div class="fields">${field('Tuition, total to save', numIn('tuition', s.goals[0]?.target))}${field('Tuition due date', '<input id="f-due" name="due" type="date" value="' + (s.goals[0]?.due || '') + '">')}${field('Travel, total to save', numIn('travel', 0), 'Leave empty if unsure')}</div></fieldset>
-  <fieldset><legend>A normal month, in forint</legend><div class="fields">${field('Income', numIn('income', 0))}${field('Rent', numIn('rent', 65000))}${field('Utilities', numIn('utilities', 0), 'A rough average is fine')}${s.budgets.map(b => field(esc(b.category), numIn('bud-' + b.id, 0))).join('')}</div></fieldset>
+  <fieldset><legend>A normal month, in forint</legend><div class="fields">${field('Typical pay', numIn('income', 0), 'Leave empty if it varies a lot')}${field('Rent', numIn('rent', 65000))}${field('Utilities', numIn('utilities', 0), 'A rough average is fine')}${s.budgets.map(b => field(esc(b.category), numIn('bud-' + b.id, b.amount))).join('')}</div></fieldset>
   <button class="primary">Start tracking</button></form></div>`;
 }
 
@@ -273,8 +306,8 @@ function scheduleHtml(g, p) {
 function plan() {
   const p = C.monthlyPlan(state, today()), row = (l, n, c = '') => `<div class="${c}"><span>${l}</span><span>${money(n)}</span></div>`;
   return `<div class="page"><div class="head"><h1>Monthly plan</h1>${monthNav()}</div><div class="cols">
-  <section><h2>A normal month</h2><div class="sum">${row('Expected income', p.income)}${row('Bills', -p.bills)}${row('Budgets', -p.budgets)}${row('You can save', p.canSave, 'total')}${row('Your goals need', p.goals)}</div>
-  <p style="margin-top:14px">${!p.income ? 'Add your expected income to see what you can save.' : !p.goals ? 'Add due dates to your goals to check whether this is enough.' : p.gap >= 0 ? `<b class="good">✓ Your goals fit this plan</b>, with ${money(p.gap)} left over.` : `<b class="bad">You are ${money(-p.gap)} a month short of your goals.</b> Lower a budget, earn more, or move a due date.`}</p><button data-act="edit-income">Change expected income</button></section>
+  <section><h2>A normal month</h2><div class="sum">${row(state.expectedIncome ? 'Typical pay' : 'Average recent pay', p.income)}${row('Bills', -p.bills)}${row('Budgets', -p.budgets)}${row('You can save', p.canSave, 'total')}${row('Your goals need', p.goals)}</div>
+  <p style="margin-top:14px">${!p.income ? 'Add your pay, or a typical amount, to see what you can save.' : !p.goals ? 'Add due dates to your goals to check whether this is enough.' : p.gap >= 0 ? `<b class="good">✓ Your goals fit this plan</b>, with ${money(p.gap)} left over.` : `<b class="bad">You are ${money(-p.gap)} a month short of your goals.</b> Lower a budget, earn more, or move a due date.`}</p><button data-act="edit-income">Change typical pay</button></section>
   <section><div class="head" style="margin-bottom:10px"><h2 style="margin:0">Budgets</h2><button data-act="edit-budget">Add budget</button></div><ul class="rows">${C.budgetStatus(state, month).map(b => { const over = b.amount && b.spent > b.amount; return `<li><span class="grow"><b>${esc(b.category)}</b><br><span class="small ${over ? 'bad' : 'mute'}">${!b.amount ? 'No budget set' : over ? `${money(b.spent - b.amount)} over budget` : `${money(b.left)} left`}</span></span><span class="amt">${money(b.spent)}${b.amount ? ` of ${money(b.amount)}` : ''}</span><button class="plain" data-act="edit-budget" data-id="${esc(b.id)}">Edit</button>${b.amount ? bar(b.spent / b.amount * 100, `${b.category} budget used`, over) : ''}</li>`; }).join('')}</ul></section></div>
   <section><div class="head" style="margin-bottom:10px"><h2 style="margin:0">Regular bills</h2><button data-act="edit-bill">Add bill</button></div><ul class="rows">${state.bills.map(b => `<li><span class="grow"><b>${esc(b.name)}</b><br><span class="small mute">Day ${b.day}, from ${esc(acc(b.account).name)}</span></span><span class="amt">${b.amount ? money(b.amount) : 'Amount varies'}</span><button class="plain" data-act="edit-bill" data-id="${esc(b.id)}">Edit</button></li>`).join('')}</ul></section></div>`;
 }
@@ -313,7 +346,7 @@ const fail = m => { $('#err').textContent = m; return false; };
 
 function entryForm(t = {}, isEdit = false) {
   const type = t.type || 'expense', spend = state.accounts.find(a => a.role === 'spending') || state.accounts[0];
-  const cats = [...new Set([...state.budgets.map(b => b.category), ...state.bills.map(b => b.category), ...state.tx.filter(x => x.type === 'expense').map(x => x.category)])];
+  const cats = [...new Set([...SPEND, ...state.budgets.filter(b => b.id !== 'daily').map(b => b.category), ...state.bills.map(b => b.category), ...state.tx.filter(x => x.type === 'expense').map(x => x.category)])];
   let own = !!t.toAmount;
   openForm(isEdit ? 'Edit entry' : 'Add entry', `<div class="seg">${[['expense', 'Expense'], ['income', 'Income'], ['transfer', 'Transfer']].map(([v, l]) => `<label><input type="radio" name="type" value="${v}" ${v === type ? 'checked' : ''}>${l}</label>`).join('')}</div>
   <div class="fields">${field('<span id="l-acc"></span>', `<select id="f-account" name="account">${accOpts(t.account || spend.id)}</select>`)}
@@ -377,7 +410,7 @@ const EDIT = {
     openForm(b ? 'Edit budget' : 'Add budget', `<div class="fields">${field('Category', `<input id="f-name" name="nm" required maxlength="60" value="${esc(v.category)}">`)}${field('Budget a month', numIn('amount', v.amount))}</div>`, f => {
       const c = f.nm.value.trim();
       if (state.budgets.some(x => x !== b && x.category.toLowerCase() === c.toLowerCase())) return fail('You already have a budget with that name.');
-      change('Budget saved.', () => { if (b && b.category !== c) state.tx.forEach(t => { if (t.type === 'expense' && t.category === b.category) t.category = c; }); upsert('budgets', b, { category: c, amount: +f.amount.value }); });
+      change('Budget saved.', () => { if (b && id !== 'daily' && b.category !== c) state.tx.forEach(t => { if (t.type === 'expense' && t.category === b.category) t.category = c; }); upsert('budgets', b, { category: c, amount: +f.amount.value }); });
     }, 'Save', b ? delBtn('budget', id) : '');
   },
   bill(id) {
@@ -389,7 +422,7 @@ const EDIT = {
     openForm(a ? 'Edit account' : 'Add account', `<div class="fields">${field('Name', `<input id="f-name" name="nm" required maxlength="60" value="${esc(v.name)}">`)}${field('Used for', `<select id="f-role" name="role" ${used ? 'disabled' : ''}>${opts(Object.entries(ROLE), v.role)}</select>`)}${field('Balance now', `<input id="f-bal" name="bal" type="number" step="any" value="${bal}">`, a ? 'Change this to match your bank app' : '')}</div>${used ? '<p class="small mute">“Used for” is locked because this account has entries.</p>' : ''}`, f => change('Account saved.', () => upsert('accounts', a, { name: f.nm.value.trim(), role: f.role.value, currency: 'HUF', opening: C.round((a ? a.opening : 0) + (+f.bal.value - bal)) })), 'Save', a ? delBtn('acc', id) : '');
   },
   income() {
-    openForm('Expected income', `<div class="fields">${field('Income in a normal month', numIn('amount', state.expectedIncome))}</div>`, f => change('Income saved.', () => (state.expectedIncome = +f.amount.value)));
+    openForm('Typical pay', `<div class="fields">${field('Pay in a normal month', numIn('amount', state.expectedIncome), 'Leave empty to use your recent average')}</div>`, f => change('Income saved.', () => (state.expectedIncome = +f.amount.value)));
   }
 };
 
@@ -436,35 +469,37 @@ function passwordForm() {
 }
 function sample() {
   const s = blank(), m0 = thisMonth(), day = +today().slice(8);
-  Object.assign(s, { ready: true, expectedIncome: 420000 });
+  Object.assign(s, { ready: true });
   s.accounts[0].opening = 250000; s.accounts[1].opening = 90000; s.accounts[2].opening = 60000;
   s.goals[0].due = C.addMonths(m0, 8) + '-01'; Object.assign(s.goals[1], { target: 400000, due: C.addMonths(m0, 8) + '-01' });
-  s.bills[1].amount = 24000; [85000, 12000, 20000, 15000].forEach((n, i) => (s.budgets[i].amount = n));
+  s.bills[1].amount = 24000;
   const add = (m, d, o) => { if (m === m0 && d > day) return; s.tx.push({ id: uid(), date: `${m}-${String(d).padStart(2, '0')}`, to: '', toAmount: 0, category: '', goal: '', fromGoal: '', bill: '', note: '', rate: 1, ...o }); };
   add(C.addMonths(m0, -5), 1, { type: 'assign', account: 'wise', amount: 200000, goal: 'tuition' });
   add(C.addMonths(m0, -5), 1, { type: 'assign', account: 'erste', amount: 50000, goal: 'tuition' });
   for (let i = 5; i >= 0; i--) {
-    const m = C.addMonths(m0, -i), k = [0, 9000, -6000, 14000, 4000, -3000][i];
-    add(m, 1, { type: 'income', account: 'erste', amount: 420000 + k * 2, category: 'Salary' });
+    const m = C.addMonths(m0, -i), k = [0, 9000, -26000, 24000, 4000, -13000][i];
+    add(m, 1, { type: 'income', account: 'erste', amount: 235000 + k, category: 'Salary' });
     add(m, 1, { type: 'expense', account: 'erste', amount: 65000, category: 'Rent', bill: 'rent' });
-    add(m, 2, { type: 'transfer', account: 'erste', to: 'revolut', amount: 130000, toAmount: 130000 });
-    add(m, 3, { type: 'transfer', account: 'erste', to: 'wise', amount: 120000, toAmount: 120000, goal: 'tuition' });
-    add(m, 3, { type: 'transfer', account: 'erste', to: 'wise', amount: 34000, toAmount: 34000, goal: 'travel' });
-    add(m, 5, { type: 'expense', account: 'revolut', amount: 38000 + k, category: 'Groceries' });
-    add(m, 8, { type: 'expense', account: 'revolut', amount: 9500, category: 'Transport' });
-    if (i) add(m, 10, { type: 'expense', account: 'erste', amount: 24000 + k / 2, category: 'Utilities', bill: 'utilities' });
-    add(m, 14, { type: 'expense', account: 'revolut', amount: 17000 + k / 2, category: 'Eating out' });
-    add(m, 18, { type: 'expense', account: 'revolut', amount: 34000 - k, category: 'Groceries' });
+    if (i) add(m, 2, { type: 'transfer', account: 'erste', to: 'revolut', amount: 30000, toAmount: 30000 });
+    if (i) add(m, 3, { type: 'transfer', account: 'erste', to: 'wise', amount: 100000 + k, toAmount: 100000 + k, goal: 'tuition' });
+    if (i) add(m, 10, { type: 'expense', account: 'erste', amount: 24000 + k / 10, category: 'Utilities', bill: 'utilities' });
+    add(m, 5, { type: 'expense', account: 'revolut', amount: 12000 + k / 10, category: 'Groceries' });
+    add(m, 8, { type: 'expense', account: 'revolut', amount: 4500, category: 'Transport' });
+    add(m, 18, { type: 'expense', account: 'revolut', amount: 9000 - k / 10, category: 'Groceries' });
   }
   return s;
 }
 
 /* ---------- Clicks and forms ---------- */
 let real = null;
+const entry = o => ({ id: uid(), date: today(), rate: 1, to: '', toAmount: 0, category: '', goal: '', fromGoal: '', bill: '', note: '', ...o });
 const drop = (list, id, msg) => change(msg, () => (state[list] = state[list].filter(x => x.id !== id)));
 const ACT = {
-  add: () => entryForm(), edit: d => entryForm(C.byId(state.tx, d.id), true), close: closeDlg, pay: d => payBill(d.id),
-  move: d => { const f = acc(d.from), t = acc(d.to); entryForm({ type: 'transfer', account: f.id, to: t.id, amount: C.round(C.convert(state, +d.huf, 'HUF', f.currency)), goal: d.goal, carry: false }); },
+  add: () => entryForm(), edit: d => entryForm(C.byId(state.tx, d.id), true), close: closeDlg,
+  'add-pay': () => { entryForm({ type: 'income', account: C.payPlan(state, today()).from.id, category: 'Salary' }); $('#dlg-title').textContent = 'Add pay'; },
+  'tick-move': d => { const n = +d.n, from = C.payPlan(state, today()).from.id; change(`${money(n)} to ${acc(d.to).name} recorded.`, () => state.tx.push(entry({ type: 'transfer', account: from, to: d.to, amount: n, toAmount: n, goal: d.goal || '' }))); },
+  'tick-bill': d => { const b = C.byId(state.bills, d.id); if (!b.amount) return payBill(d.id); change(`${b.name} marked as paid.`, () => state.tx.push(entry({ type: 'expense', account: b.account, category: b.category, amount: b.amount, bill: b.id }))); },
+  untick: d => drop('tx', d.id, 'Unticked and removed.'),
   month: d => { month = C.addMonths(month, +d.n); render(); $(`[data-act=month][data-n="${d.n}"]:not(:disabled)`)?.focus(); },
   assign: d => assignForm(d.id), unassign: d => assignForm(d.id, true),
   'edit-goal': d => EDIT.goal(d.id), 'edit-budget': d => EDIT.budget(d.id), 'edit-bill': d => EDIT.bill(d.id), 'edit-acc': d => EDIT.acc(d.id), 'edit-income': () => EDIT.income(),
@@ -502,6 +537,7 @@ document.addEventListener('submit', async e => {
     finally { delete f.dataset.busy; }
     return;
   }
+  if (f.id === 'quick') { const s = state.accounts.find(a => a.role === 'spending') || state.accounts[0], n = +f.qamt.value, c = f.qcat.value; change(`${money(n)} for ${c} added.`, () => state.tx.push(entry({ type: 'expense', account: s.id, category: c, amount: n }))); $('#f-qcat').value = c; $('#f-qamt').focus({ preventScroll: true }); }
   if (f.id === 'setup') {
     const v = n => +f.elements[n].value || 0;
     const bad = state.accounts.find(a => v('kept-' + a.id) > v('bal-' + a.id));
