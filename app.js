@@ -13,7 +13,7 @@ const DAILY = () => ({ id: 'daily', category: 'Groceries and daily spending', am
 const INCOME = ['Salary', 'Scholarship', 'Family', 'Freelance', 'Refund', 'Other income'];
 
 const blank = () => ({
-  version: 1, dateSet: true, dailySet: true, ready: false, rates: { USD: 0, EUR: 0 }, ratesDate: '', expectedIncome: 0, lastBackup: '',
+  version: 1, dateSet: true, dailySet: true, startMonth: '', ready: false, rates: { USD: 0, EUR: 0 }, ratesDate: '', expectedIncome: 0, lastBackup: '',
   accounts: [
     { id: 'wise', name: 'Wise', role: 'savings', currency: 'HUF', opening: 0 },
     { id: 'erste', name: 'Erste Bank', role: 'bills', currency: 'HUF', opening: 0 },
@@ -50,6 +50,7 @@ function clean(d) {
   if (!o.accounts.length || o.bills.some(b => !has(b.account))) throw new Error('The backup is missing an account.');
   toForint(o);
   // Fill in the tuition date once for trackers set up before it was known.
+  o.startMonth = /^\d{4}-\d\d$/.test(d.startMonth) ? d.startMonth : '';
   o.dateSet = true; o.dailySet = true;
   // Swap the four starter budgets for one 30,000 Ft limit, once.
   if (!d.dailySet) o.budgets = [DAILY(), ...o.budgets.filter(b => !['daily', 'groceries', 'transport', 'eating-out', 'other'].includes(b.id))];
@@ -177,6 +178,7 @@ function goalLine(g, p) {
   if (!g.target) return 'No target set yet.';
   if (!p.left) return 'Target reached.';
   if (p.overdue) return `Due date passed with ${money(p.left, g.currency)} to go.`;
+  if (p.perMonth && C.waiting(state, today())) return `From ${monthName(state.startMonth)}, save ${money(p.perMonth)} a month to have it by ${dayName(g.due)}.`;
   if (p.perMonth) return `Save ${money(p.perMonth)} a month to have it by ${dayName(g.due)}. ${p.monthLeft ? `${money(p.monthLeft)} still to add this month.` : '✓ Done for this month.'}`;
   return `${money(p.left, g.currency)} to go. Add a due date to see what to save each month.`;
 }
@@ -205,6 +207,10 @@ function overview() {
 const tick = (done, label, sub, act, data = '', more = '') => `<li><button class="tick" role="checkbox" aria-checked="${done}" data-act="${act}" ${data}><span class="box">${done ? '✓' : ''}</span><span><b>${label}</b><span class="small mute">${sub}</span></span></button>${more}</li>`;
 const editBtn = t => `<button class="plain" data-act="edit" data-id="${esc(t.id)}">Edit</button>`;
 function checklist() {
+  if (C.waiting(state, today())) {
+    const n = C.payPlan(state, state.startMonth + '-01'), mon = monthName(state.startMonth, { month: 'long' });
+    return `<div class="empty"><p><b>Your plan starts on ${dayName(state.startMonth + '-01')}.</b> This month is already covered, so there is nothing to do yet.</p><p>In ${mon}, add your pay here and the amounts to move appear. To stay on track you need pay of about <b>${money(n.minPay)}</b>: ${money(n.costs)} for bills and daily spending, and ${money(n.need)} for your goals.</p></div>`;
+  }
   const p = C.payPlan(state, today()), m = thisMonth(), now = state.tx.filter(t => C.inMonth(t, m)), untick = t => `data-id="${esc(t.id)}"`;
   if (!p.from) return '<p class="empty">Add an account for your pay in Settings.</p>';
   const name = a => esc(a.name), moved = to => now.filter(t => t.type === 'transfer' && t.account === p.from.id && t.to === to.id);
@@ -236,13 +242,13 @@ function dailyHtml() {
   const b = C.budgetStatus(state, thisMonth()).find(x => x.id === 'daily'), over = b && b.amount && b.spent > b.amount;
   const used = [...new Set([...SPEND, ...state.budgets.filter(x => x.id !== 'daily').map(x => x.category), ...state.tx.filter(t => t.type === 'expense' && !t.bill).map(t => t.category)])];
   const last = state.tx.filter(t => t.type === 'expense' && !t.bill && C.inMonth(t, thisMonth())).slice(-4).reverse();
-  return `${b ? `<div class="stats" style="margin-bottom:10px"><div>${over ? 'Over your limit by' : 'Left to spend this month'}<b class="${over ? 'bad' : ''}">${money(over ? b.spent - b.amount : b.left)}</b></div></div>${bar(b.amount ? b.spent / b.amount * 100 : 0, 'Daily budget used', over)}<p class="small mute" style="margin-top:8px">${money(b.spent)} spent of ${money(b.amount)}</p>` : ''}
+  return `${C.waiting(state, today()) ? `<p class="small mute">Your ${money(b?.amount || 0)} limit starts in ${monthName(state.startMonth, { month: 'long' })}. You can still add expenses now to keep your balances right.</p>` : b ? `<div class="stats" style="margin-bottom:10px"><div>${over ? 'Over your limit by' : 'Left to spend this month'}<b class="${over ? 'bad' : ''}">${money(over ? b.spent - b.amount : b.left)}</b></div></div>${bar(b.amount ? b.spent / b.amount * 100 : 0, 'Daily budget used', over)}<p class="small mute" style="margin-top:8px">${money(b.spent)} spent of ${money(b.amount)}</p>` : ''}
   <form id="quick" class="quick">${field('Amount', numIn('qamt', '', 'required min="0.01"'))}${field('What for', `<select id="f-qcat" name="qcat">${opts(used, 'Groceries')}</select>`)}<button class="primary">Add expense</button></form>
   ${last.length ? `<ul class="rows">${last.map(t => `<li><span class="grow">${esc(t.category)}<br><span class="small mute">${dayName(t.date)}</span></span><span class="amt">${money(t.amount)}</span>${editBtn(t)}</li>`).join('')}</ul>` : ''}`;
 }
 function accountsHtml() {
-  const ap = C.accountPlan(state, today());
-  return `<ul class="rows">${ap.map(r => `<li><span class="grow"><b>${esc(r.account.name)}</b><br><span class="small mute">${r.parts.map(x => `${esc(x.name)} ${money(x.amount)}`).join(', ') || 'Nothing planned yet'}</span></span><span class="amt">${money(r.total)}</span>${r.total ? bar(r.covered / r.total * 100, `${r.account.name}: ${money(r.covered)} of ${money(r.total)} covered`) + `<span class="small ${r.left ? '' : 'good'}">${r.left ? `${money(r.left)} still to go in this month` : '✓ Covered this month'}</span>` : ''}</li>`).join('')}
+  const wait = C.waiting(state, today()), ap = C.accountPlan(state, wait ? state.startMonth + '-01' : today());
+  return `<ul class="rows">${ap.map(r => `<li><span class="grow"><b>${esc(r.account.name)}</b><br><span class="small mute">${r.parts.map(x => `${esc(x.name)} ${money(x.amount)}`).join(', ') || 'Nothing planned yet'}</span></span><span class="amt">${money(r.total)}</span>${r.total ? bar(r.covered / r.total * 100, `${r.account.name}: ${money(r.covered)} of ${money(r.total)} covered`) + `<span class="small ${r.left ? '' : 'good'}">${r.left ? `${money(r.left)} still to go in ${wait ? 'for ' + monthName(state.startMonth, { month: 'long' }) : 'this month'}` : '✓ Covered'}</span>` : ''}</li>`).join('')}
   <li><b class="grow">Total for the month</b><span class="amt">${money(C.sum(ap, r => r.total))}</span></li></ul>`;
 }
 function chart() {
@@ -267,6 +273,7 @@ function setup() {
   <fieldset><legend>Money in each account now, in forint</legend>${s.accounts.map(x => `<div class="fields">${field(`${esc(x.name)} balance`, `<input id="f-${x.id}" name="bal-${x.id}" type="number" step="any" inputmode="decimal" placeholder="0">`, ROLE[x.role])}${field('Of that, saved for tuition', numIn('kept-' + x.id, 0), 'Leave empty if none')}</div>`).join('')}</fieldset>
   <fieldset><legend>Goals</legend><div class="fields">${field('Tuition, total to save', numIn('tuition', s.goals[0]?.target))}${field('Tuition due date', '<input id="f-due" name="due" type="date" value="' + (s.goals[0]?.due || '') + '">')}${field('Travel, total to save', numIn('travel', 0), 'Leave empty if unsure')}</div></fieldset>
   <fieldset><legend>A normal month, in forint</legend><div class="fields">${field('Typical pay', numIn('income', 0), 'Leave empty if it varies a lot')}${field('Rent', numIn('rent', 65000))}${field('Utilities', numIn('utilities', 0), 'A rough average is fine')}${s.budgets.map(b => field(esc(b.category), numIn('bud-' + b.id, b.amount))).join('')}</div></fieldset>
+  <fieldset><legend>When to start</legend><div class="fields">${field('Start saving and budgeting', `<select id="f-start" name="start">${opts([['', 'This month'], [C.addMonths(thisMonth(), 1), 'Next month, this one is already covered']], '')}</select>`)}</div></fieldset>
   <button class="primary">Start tracking</button></form></div>`;
 }
 
@@ -542,7 +549,7 @@ document.addEventListener('submit', async e => {
     const v = n => +f.elements[n].value || 0;
     const bad = state.accounts.find(a => v('kept-' + a.id) > v('bal-' + a.id));
     if (bad) { toast(`The amount saved for tuition in ${bad.name} is more than its balance.`); f.elements['kept-' + bad.id].focus(); return; }
-    state.expectedIncome = v('income');
+    state.expectedIncome = v('income'); state.startMonth = f.start.value;
     state.accounts.forEach(a => { a.opening = v('bal-' + a.id); });
     Object.assign(state.goals[0], { target: v('tuition'), due: f.due.value }); state.goals[1].target = v('travel');
     state.bills[0].amount = v('rent'); state.bills[1].amount = v('utilities');
